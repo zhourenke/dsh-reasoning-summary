@@ -244,7 +244,9 @@ node tools/inspect-session.mjs <目标> --json   # 机读输出
 
 **"有没有重复造轮子"的复核结论**：宿主没有任何包在要求 `<summary>` 标签（真 agent 的系统提示词里零出现），所以本插件补的是宿主没有的一层；而它用的全是宿主设施——`createUserMessage` 建消息（不自己造 message 工厂，对比 `dsh-repeat-tool-reminder` 内联了一份 util 副本）、`Session.append({ surfaceOp: 'append' })` 落盘（不自己 `emit('session/event')`）、`agent.steer()` 驱动 inbox（不自己 splice）、`ContextFormed` 的 `relay`/`notice` 词汇（不自己发明消息形状）、`ctx.configForms` + `plugins.row.config` 座位（不自己造设置页）。`lib/index.js` 里没有 `setTimeout`/`setInterval`、没有 `child_process`/`http`/`fetch`，也没有各自的 glob/grep——这些都是宿主的活。
 
-### 19.1 0.2.2-rc.5 的端到端复核环境（`_rc5/probe-rs/`）
+### 19.1 0.2.2-rc.5 的端到端复核环境（`_rc5/probe-rs/`，已退役）
+
+**`_rc5/` 已随旧代隔离环境清理整体删除**，以下保留当时的布局与复核记录，路径与脚本不再是可运行入口。
 
 隔离环境与 `dsh-tool-everything` 共用宿主安装，但**不共用 DSH_HOME**：
 
@@ -264,12 +266,6 @@ node tools/inspect-session.mjs <目标> --json   # 机读输出
 1. **adapter 必须 `extends` 宿主的 `LlmAdapter`**：注册时会走 `providerRetryPolicy`/`resolveModel`/`prepareCall` 的默认实现，裸对象会以 `TypeError: adapter.providerRetryPolicy is not a function` 直接终止进程。
 2. **`sessionId` 每次运行都要换**：探测用的 `DSH_HOME` 会持久化会话日志，复用同一个 id 会得到 `SessionAlreadyExistsError`。
 3. **会话标题也走 `llm/stream`**：它带 `purpose`，脚本化 provider 必须单独应答，否则会被当成一个"没有脚本的对话请求"而抛错——这同时也顺带验证了插件对 `purpose` 的放行分支。
-
-跑法：
-
-```powershell
-node C:\Users\ParkGarden\DSH_Workspace\CreatePlugin\_rc5\probe-rs\e2e-rs.mjs
-```
 
 **它与线上宿主的关系**：这里的绿灯只证明"插件在 0.2.2-rc.5 上行为正确"，不证明线上已经加载；线上 profile 挂的是同一个工作区目录，只有用户手动重启后才会读到新的 `lib/` 与 `package.json`。而且**闸门方向是危险的**：peer 收窄成单臂 `^0.2.2-rc.5` 之后，宿主若起在 `0.2.2-rc.1`，本 bundle 会被判为不兼容并**静默跳过**（只剩一条 compatibility 警告）——所以重启前必须确认宿主确实起在 rc.5 或更高。
 
@@ -319,7 +315,7 @@ node C:\Users\ParkGarden\DSH_Workspace\CreatePlugin\_rc5\probe-rs\e2e-rs.mjs
 
 `dsh-settings` 已从 peer 与 devDeps 一起移除：配置不再经服务，宿主也不再需要我们声明它的类型增强。
 
-`devDependencies` 里的宿主包**钉死到基线精确版本**（`4.1.0` / `0.2.2-rc.5`）：连接点安装时插件解析到的是自己 `node_modules` 里的副本，写范围就会对着与线上不同的宿主做类型检查与测试；端到端在 `_rc5/` 隔离环境中复核（见「19.1」）。`@deepseek-ai/dsh-client-ui-settings`（`ctx.configForms` 的提供方）与 `@deepseek-ai/dsh-repeat-tool-reminder`（跨插件契约测试）同样只在 `devDependencies` 里。
+`devDependencies` 里的宿主包**钉死到基线精确版本**（`4.1.0` / `0.2.2-rc.5`）：连接点安装时插件解析到的是自己 `node_modules` 里的副本，写范围就会对着与线上不同的宿主做类型检查与测试；端到端曾在 `_rc5/` 隔离环境中复核，该环境已删除（当时的记录见「19.1」）。`@deepseek-ai/dsh-client-ui-settings`（`ctx.configForms` 的提供方）与 `@deepseek-ai/dsh-repeat-tool-reminder`（跨插件契约测试）同样只在 `devDependencies` 里。
 
 `import type {} from '@deepseek-ai/dsh-…'` 是**类型增强导入**，只在类型层存在：这些包把各自的事件并进 Cordis 的 `Events` 接口，不加载声明文件就没有订阅事件名的类型。当前 `dsh-agent` 与 `dsh-llm` 是真的在导入类型（`Agent`、`PreStepDecision`、`StreamChunk`、`ConversationMessage`、`ContextFormed`），**只有 `dsh-system-prompt` 与 `dsh-tools` 是纯增强**——`system-prompt/assemble` 只由 `dsh-system-prompt` 声明，它若只作为 `dsh-agent` 的传递依赖出现就属于巧合而非依赖。`import type {}` 在运行时被完全擦除，因此不会拉进宿主包的私有副本，也不会被 `noUnusedLocals` 报为未使用；反过来，这些行看起来"没用到"也不要删。
 
