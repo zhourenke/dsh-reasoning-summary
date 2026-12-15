@@ -1,62 +1,68 @@
 # Reasoning Summary
 
-[简体中文](https://github.com/zhourenke/dsh-reasoning-summary/blob/main/README.md) · [MIT](https://github.com/zhourenke/dsh-reasoning-summary/blob/main/LICENSE)
+[简体中文](https://github.com/zhourenke/dsh-reasoning-summary/blob/main/README.md)
 
-This DeepSeek Harness (DSH) plugin asks the model to record **what it found and what it wants to check** before calling a tool. The next step gets the purpose of the call alongside its results, even if you switch models.
+This DeepSeek Harness (DSH) plugin asks the model to summarize its findings and next action before calling a tool. The next step receives both the summary and the tool results, even if you switch models.
 
-The plugin uses the model’s own text, not its hidden reasoning. Summaries require no separate model call, but the instructions and summaries use tokens. If the model produces only reasoning, with no tool call or answer, the plugin may ask it to continue up to three times per turn. These extra requests may cost more.
+The model writes the summary in the same response. The plugin doesn’t extract it from hidden reasoning. Summaries use tokens but don’t require a separate request. If the model returns only reasoning, with no answer or tool call, the plugin may ask it to continue up to three times per turn. These extra requests may incur charges.
 
-## Install and choose models
+## Install and enable
 
-Tested with v0.3.0-rc.2 (December 2026).
+In the DSH sidebar, open **Plugins → Add plugin**, enter `github:zhourenke/dsh-reasoning-summary`, click **Install**, then choose **Enable now** when prompted.
 
-**Web:** Open **Plugins → Add plugin**, paste the following URL in **Package name or address**, and select **Install**. Check the source, confirm the installation, then select **Enable now**.
-
-```text
-https://github.com/zhourenke/dsh-reasoning-summary
-```
-
-**CLI alternative:** With the DSH CLI and pnpm installed, run this for the `web` profile:
+You can also install from a terminal with `dsh`, `pnpm`, and Git. The commands below use the `web` profile. If you use another profile, replace `web` with its name.
 
 ```sh
 dsh plugin --profile web add "github:zhourenke/dsh-reasoning-summary"
 ```
 
-**No models are selected by default.** After installation, choose models in the Web UI:
+Open **Plugins → Installed → Reasoning Summary**. Look for **Running** under **Components** to confirm that the plugin is active.
 
-1. Open **Plugins → Reasoning Summary** and make sure it’s on. Under **Components**, click **Reasoning Summary** once its status is **Running**.
-2. Under **Trigger models**, use the `provider/model` line to find the provider and model your session uses. Check the box and click **Save**. Select the same model separately for each provider.
+## Choose models
 
-Changes take effect on the next step without switching models. **Your selection only controls which models write new summaries.** Existing summaries remain in the session history, which later models can receive even if they’re unselected or belong to another provider.
+**No models are selected by default.** Under **Components**, click **Reasoning Summary**. Select your session’s model under **Trigger models** and click **Save**. Changes apply from the next step without switching models.
 
-## Verify that it works
+If several providers offer the same model, check the `provider/model` line below its name and select each one separately. Your selection only affects new summaries. An unselected model can still see earlier summaries in the session, even if you switch providers.
+
+If the model catalog fails to load, click **Retry**. Your selections are kept. Models no longer in the catalog appear under **Saved but currently unavailable** until you uncheck them and save.
+
+## Check action summaries
 
 In a project with a `README.md` at the root, start a new session with a selected model and ask:
 
 > Use a tool to list the files in the project root. Wait for the list, then use a tool to read the project overview file. Tell me what the project does. Don’t modify any files.
 
-Listing the files warms up the plugin and produces no summary. After the file is read, expand the **Context injection · reasoning-summary** entries in the chat. One contains instructions added once per session. The other is the action summary, for example:
+Listing the files is the warm-up step and produces no summary. After the file is read, expand **Context injection · reasoning-summary** in the chat. Look for an entry starting with `[Action summary]`, for example:
 
 ```text
 [Action summary]
 Found README.md in the project root. I’ll read it to see what the project does.
 ```
 
-Parallel tool calls in one step share a summary. It describes the plan, so **check the tool results to see what succeeded**. The plugin hides other progress text from that step. Final answers without tool calls are unchanged but may appear only when the response is complete.
+The model wrote this summary before reading the file. Check the tool result to see whether the read succeeded. The instructions under the same heading are a separate prompt sent to the model once per session.
 
-## Troubleshooting
+**Why didn’t two tool calls produce a summary?** If the model lists the directory and reads the file in parallel, both calls count as one warm-up step. Wait for the listing, then ask the model to read the file. If there’s still no summary, check that you selected the session’s `provider/model`.
 
-- **No summary:** Verify the session’s `provider/model` and check that the calls ran in separate steps. Complete one tool step to warm up after starting a session, restarting DSH, switching providers or models, or going 30 minutes without a tool call. Text-only replies and interrupted steps don’t count.
-- **`[Action summary: missing]` or `[Action summary: partial]`:** `missing` means the model gave no usable summary. `partial` means it was incomplete. If this keeps happening, try a model that supports text and tool calls in the same response.
-- **Repeated summaries without tool calls:** The plugin shows the original text and prompts the model with `[No tool call received]`. Stop the response if it keeps repeating. Summary processing resumes after a normal tool step completes.
-- **Model catalog failed to load:** Click **Retry**. Saved selections are kept. Uncheck obsolete entries under **Saved but currently unavailable** and save.
+The first complete step with a tool call serves as a warm-up in a new session, after a DSH restart, or when you switch models or providers. The plugin also needs to warm up again after 30 minutes without a tool call. Text-only replies and interrupted steps don’t count.
+
+**Why can’t I see progress updates?** Tool calls in the same step share one summary. The plugin hides other progress text from that step. Final answers without tool calls are unchanged but may not appear until the model finishes responding.
+
+**What do `missing` and `partial` mean?** `[Action summary: missing]` means the model didn’t provide a usable summary. `[Action summary: partial]` means the summary was incomplete. If this happens often, check that the model supports text and tool calls in the same response.
+
+**What if the model keeps writing summaries without calling tools?** The plugin shows the original text and prompts the model with `[No tool call received]`. You can stop the response if it keeps repeating. Summary processing resumes after a normal tool step completes.
 
 ## Disable or uninstall
 
-To stop summaries for one model, uncheck it and save. To pause the plugin without losing your selections, switch off **Reasoning Summary** in **Plugins**. Disabling or uninstalling leaves existing instructions and summaries in the history. Start a new session to leave them behind.
-
-Choose **Uninstall** on the plugin’s detail page and confirm, or remove it from the `web` profile with:
+To stop summaries for a model, uncheck it under **Trigger models** and save. To pause the plugin and keep your selections, open **Plugins → Installed → Reasoning Summary** and turn it off. To remove it, click **Uninstall** or run:
 
 ```sh
-dsh plugin --profile web remove @zhourenke/dsh-reasoning-summary
+dsh plugin --profile web remove "@zhourenke/dsh-reasoning-summary"
 ```
+
+Disabling or uninstalling the plugin leaves existing instructions and summaries in the session history. Start a new session if you don’t want them to affect later answers.
+
+## DSH compatibility
+
+Tested with v0.3.0-rc.2 (December 2026).
+
+[MIT License](https://github.com/zhourenke/dsh-reasoning-summary/blob/main/LICENSE)
