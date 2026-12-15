@@ -1,7 +1,7 @@
 {
   "name": "@zhourenke/dsh-reasoning-summary",
   "description": "Require and relay concise action summaries before tool calls in DeepSeek Harness",
-  "version": "0.2.2-rc.5.1",
+  "version": "0.3.0-rc.2.1",
   "publishConfig": {
     "access": "public"
   },
@@ -33,6 +33,7 @@
       "platform": "web",
       "inject": [
         "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-primitives",
         "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-client-ui-plugin-manager",
         "@deepseek-ai/dsh-api-remotes"
@@ -54,14 +55,14 @@
   },
   "license": "MIT",
   "dependencies": {
-    "@deepseek-ai/schemastery": "~3.19.0"
+    "@deepseek-ai/schemastery": "~3.20.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/dsh-agent": "^0.2.2-rc.5",
-    "@deepseek-ai/dsh-llm": "^0.2.2-rc.5",
-    "@deepseek-ai/dsh-system-prompt": "^0.2.2-rc.5",
-    "@deepseek-ai/dsh-tools": "^0.2.2-rc.5"
+    "@deepseek-ai/cordis": "^4.2.0",
+    "@deepseek-ai/dsh-agent": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-llm": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-system-prompt": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.2"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {
@@ -81,15 +82,17 @@
     }
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/dsh-agent": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-client-ui-plugin-manager": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-client-ui-settings": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-repeat-tool-reminder": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-session": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-plugin-manager": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-settings": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-repeat-tool-reminder": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-session": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-session-data": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-session-store": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.2",
     "@types/node": "^22.20.2",
     "typescript": "5.9.3"
   }

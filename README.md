@@ -173,7 +173,9 @@ Read src/index.ts; confirmed the parser location; next update the nearest-pair r
 
 ## 兼容性
 
-在 v0.2.2-rc.5（2026-11）下测试通过。
+在 v0.3.0-rc.2（2026-12）下测试通过。
+
+本版本只面向 `0.3.0-rc.2` 这一条基线。范围之外的宿主（例如上一代的 `0.2.2-rc.5`）会被准入闸门判为不兼容并**静默跳过**——插件不激活、也不报错，只会留下一条 compatibility 警告。
 
 ## 许可证
 

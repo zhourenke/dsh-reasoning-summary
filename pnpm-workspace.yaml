@@ -4,23 +4,25 @@
 # install needs rather than a live allowlist. Keep the versions in step with the
 # DSH version the plugin targets.
 #
-# The window is a single baseline now (0.2.2-rc.5), so every entry carries one
-# version instead of the `||` arms that a dual-baseline window needed.
+# The window is a single baseline (0.3.0-rc.2), so every entry carries one
+# version instead of the `||` arms a multi-baseline window would need.
 minimumReleaseAgeExclude:
-  - '@deepseek-ai/dsh-agent@0.2.2-rc.5'
-  - '@deepseek-ai/dsh-brand@0.2.2-rc.5'
-  - '@deepseek-ai/dsh-client-ui-plugin-manager@0.2.2-rc.5'
-  - '@deepseek-ai/dsh-client-ui-settings@0.2.2-rc.5'
-  - '@deepseek-ai/dsh-error@0.2.2-rc.5'
-  - '@deepseek-ai/dsh-llm@0.2.2-rc.5'
-  - '@deepseek-ai/dsh-repeat-tool-reminder@0.2.2-rc.5'
-  - '@deepseek-ai/dsh-scope@0.2.2-rc.5'
-  - '@deepseek-ai/dsh-session@0.2.2-rc.5'
-  - '@deepseek-ai/dsh-session-projection@0.2.2-rc.5'
-  - '@deepseek-ai/dsh-system-prompt@0.2.2-rc.5'
-  - '@deepseek-ai/dsh-timeout@0.2.2-rc.5'
-  - '@deepseek-ai/dsh-tools@0.2.2-rc.5'
-  - '@deepseek-ai/dsh-typert-protocol@0.2.2-rc.5'
-  - '@deepseek-ai/dsh-user-approval@0.2.2-rc.5'
-  - '@deepseek-ai/dsh-util-crypto@0.2.2-rc.5'
-  - '@deepseek-ai/dsh-util-values@0.2.2-rc.5'
+  - '@deepseek-ai/dsh-agent@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-brand@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-client-ui-plugin-manager@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-client-ui-settings@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-error@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-llm@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-repeat-tool-reminder@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-scope@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-session@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-session-data@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-session-projection@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-session-store@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-system-prompt@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-timeout@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-tools@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-typert-protocol@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-user-approval@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-util-crypto@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-util-values@0.3.0-rc.2'

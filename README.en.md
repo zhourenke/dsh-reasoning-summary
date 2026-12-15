@@ -172,7 +172,9 @@ An admitted step is unaffected by later changes: a model switch or settings chan
 
 ## Compatibility
 
-Tested with v0.2.2-rc.5 (November 2026).
+Tested with v0.3.0-rc.2 (December 2026).
+
+This release targets the `0.3.0-rc.2` baseline only. A host outside that range (for example the previous-generation `0.2.2-rc.5`) is judged incompatible and **silently skipped** — the plugin does not activate and reports no error.
 
 ## License
 

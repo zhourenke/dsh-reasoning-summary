@@ -1,8 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Session } from '@deepseek-ai/dsh-session'
+import { checkSessionLog } from '@deepseek-ai/dsh-session'
+import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
+import { Session } from '@deepseek-ai/dsh-session-store'
 import { createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
-import { apply as applyRepeatToolReminder } from '@deepseek-ai/dsh-repeat-tool-reminder'
+import { Config as RepeatReminderConfig, apply as applyRepeatToolReminder } from '@deepseek-ai/dsh-repeat-tool-reminder'
 import { apply, MISSING_TEXT, PARTIAL_TEXT, routeKey } from '../lib/index.js'
 
 function streamOf(chunks) {
@@ -27,6 +29,19 @@ function flushMicrotasks() {
   return new Promise((resolve) => setImmediate(resolve))
 }
 
+/**
+ * A detached real Session over array-backed data. DSH 0.3.0 moved the concrete
+ * class out of `@deepseek-ai/dsh-session` (which now exports only the
+ * interface) and dropped its `Session.create` factory, so `Session.fromData`
+ * is the supported construction path. The bound state service is never read on
+ * this path, which makes a stub sufficient for the append/derive contract this
+ * harness exercises.
+ */
+function createRawSession(id) {
+  const data = new ArraySessionData(checkSessionLog(id, undefined, undefined, undefined, 'snapshot'), {})
+  return Session.fromData(data, { mode: 'create' })
+}
+
 function makeHarness(config) {
   const listeners = new Map()
   const appended = []
@@ -47,7 +62,7 @@ function makeHarness(config) {
   }
   apply(ctx, { models: modelsBox })
 
-  function createTestSession(id, existingRaw = Session.create(id)) {
+  function createTestSession(id, existingRaw = createRawSession(id)) {
     const raw = existingRaw
     let publishing = false
     const session = {
@@ -2063,7 +2078,10 @@ test('duplicate durable tool results cannot release a second relay', async () =>
 // a two-line ctx is enough to install it next to this plugin.
 // ---------------------------------------------------------------------------
 
-const REMINDER_CONFIG = { thresholds: [3, 5, 8], include: [], exclude: [], argumentsPreviewChars: 500 }
+// Fill the guard's defaults through its own schema rather than transcribing its
+// fields: DSH 0.3.0 added `restartCountAfter`, and a hand-kept fixture silently
+// lags every future field — the failure then looks like a broken guard.
+const REMINDER_CONFIG = RepeatReminderConfig['~standard'].validate({ thresholds: [3, 5, 8] }).value
 
 /** Install the real guard over a minimal `ctx.on` capture; returns its handlers. */
 function installRepeatToolReminder(config = REMINDER_CONFIG) {
@@ -2079,13 +2097,15 @@ function installRepeatToolReminder(config = REMINDER_CONFIG) {
 
 /**
  * One `tools/post-execute` pass. The host dispatches this waterfall with the
- * default `() => Promise.resolve({ kind: 'accept' })`
- * (dsh-tools/lib/index.js:3378), so that is what `next()` returns here.
+ * default `() => Promise.resolve({ kind: 'accept' })`, handing the normalized
+ * result object as the second argument. DSH 0.3.0's guard reads
+ * `result.isError`, so the stub must carry that field (undefined used to hit a
+ * TypeError inside the real guard instead of exercising the chain).
  */
-async function attemptTool(handlers, agent, name, args) {
+async function attemptTool(handlers, agent, name, args, result = { isError: false }) {
   const decision = await handlers.get('tools/post-execute')(
     { agent, name, arguments: args },
-    undefined,
+    result,
     async () => ({ kind: 'accept' }),
   )
   return decision.additionalContexts ?? []
