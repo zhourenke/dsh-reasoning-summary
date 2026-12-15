@@ -9,7 +9,7 @@
 | 路径 | 说明 |
 |---|---|
 | `src/index.ts` | 宿主半边全部实现：设置读取、每 Session 一次的普通上下文提示注入、流拦截、摘要规范化、relay 与 continuation |
-| `src/client.ts` | 浏览器半边：插件页里本插件那一行的配置页（纯脚本，无 `import`） |
+| `src/client.ts` | 浏览器半边：插件页里本插件那一行的配置页（纯脚本，无静态 `import`；运行时 `require` 官方 `SettingsForm`） |
 | `lib/index.js` | 宿主编译产物，**必须提交**（路线 A） |
 | `lib/client.js` | 浏览器编译产物，**必须提交** |
 | `lib/types/index.d.ts` | 宿主类型声明，**必须提交** |
@@ -18,14 +18,14 @@
 | `locale/zh.json`、`locale/en.json` | 插件行的显示名称与描述（`meta.title` / `meta.description`），**必须提交** |
 | `test/core.test.mjs` | 纯函数与解析器（14 项）：`inspectSummary`、`normalizeTextBlocks`、`routeKey`、摘要素、`Config` 的 volatile 声明、行 id 在三处拼写的漂移守卫，以及 peerDependencies 与 README 兼容声明双向一致性守卫 |
 | `test/runtime.test.mjs` | 宿主事件链（63 项）：模拟 ctx 走完整 step 生命周期 |
-| `test/client.test.mjs` | 浏览器半边（20 项）：**真正执行** `lib/client.js` |
+| `test/client.test.mjs` | 浏览器半边（21 项）：**真正执行** `lib/client.js` |
 | `tools/inspect-session.mjs` | 开发期工具，**不随包发布**（不在 `files` 里）：直读某个 Session 的持久日志，回答"插件在这个 Session 里到底做了什么" |
 | `cordis.patch.yml` | profile 层插入声明 |
 | `tsconfig.json` | 宿主半边配置（Node，无 DOM） |
 | `tsconfig.client.json` | 浏览器半边配置（DOM，无 Node 类型） |
 | `pnpm-workspace.yaml` | pnpm 自管的 `minimumReleaseAgeExclude` 允许清单，**一并提交**，不要手改（「供应链策略」） |
 
-上表三个测试文件的项数用**逐文件**命令重新产出，例如 `node --test test/core.test.mjs`；三者之和当前为 **97**（14 + 63 + 20），同时也写在 `pnpm test` 输出的 `tests N` 行里。改过测试后请用这两条命令更新数字，不要手改——过期计数比没有计数更糟，它会被当成核对过的结论引用。
+上表三个测试文件的项数用**逐文件**命令重新产出，例如 `node --test test/core.test.mjs`；三者之和当前为 **98**（14 + 63 + 21），同时也写在 `pnpm test` 输出的 `tests N` 行里。改过测试后请用这两条命令更新数字，不要手改——过期计数比没有计数更糟，它会被当成核对过的结论引用。
 
 ## 本地开发与构建
 
@@ -209,11 +209,11 @@ New-Item -ItemType Junction -Path "$prof\node_modules\@zhourenke\dsh-reasoning-s
 
 **顺手补上的覆盖缺口**：原来的"未就绪"用例传的是 `form: undefined`，于是 `status !== 'ready'` 那条分支**根本没被覆盖**，配套的 `loading` fixture 是死设置。现在拆成三条：入口未挂载 → 什么都不渲染；`loading` → 什么都不渲染（否则每次开行都会闪一下"不可用"）；`unavailable` → 交给官方 `SettingsForm` 的 `state.available` 与 `labels.unavailable`，插件不再自己画提示。
 
-### 18. "看不到上下文注入"是 0.2.0-rc.2 的预期行为，不是故障
+### 18. 上下文注入的可见性随宿主版本变化，判据始终是持久日志
 
-**先说结论**：本插件注入的文本**不会**出现在聊天记录里，这是宿主当前版本的渲染规则，任何插件侧改动都做不到，伪装成工具增删块只会污染徽标语义。
+**0.2.0-rc.2 看不到，0.3.0-rc.2 又看得到，两者都是宿主的渲染规则。** 0.2.0-rc.2 的 `isVisibleChatNode` 要求 context 行含 `tool-addition` / `tool-removal` 内容块，纯文本注入一律不渲染；0.3.0-rc.2 的 `messageDefinition` 把每条 `source.kind !== 'user'` 的 `user/message` 映射成 `context` 节点，`chatNode` 默认 `visibility: 'visible'`，再由 `ContextInjectionRow` 画出「上下文注入 · reasoning-summary」。**所以“界面出现提示”只对这一代宿主成立，不能跨版本引用；数次数时仍以持久日志为准**（transcript view 会折叠行，投递与持久记录也必须分开数）。
 
-**依据**：`dsh-client-ui-chat/lib/client.js` 的 `isVisibleChatNode` 要求 `node.kind !== "system-prompt"`，且 context 行必须含 `tool-addition` / `tool-removal` 内容块才可见——**纯文本注入的上下文行与 `system-prompt` 行一律不渲染**，与 `transcriptView` 模式无关（compact / standard / detailed / verbose 只控制 `foldCompletedTurns`、`stepGrouping`、`liveProcessDetail`、`settledReasoningPreview`）。`contextProducer(source)` 的 `default` 分支仍把 `reasoning-summary` 标成「上下文注入 · reasoning-summary」，但那条行现在只对带工具增删的 context 成立；系统提示词同理，它的行在列表构建阶段就被过滤掉了。
+**判据是持久日志**：`tools/inspect-session.mjs` 直读
 
 **所以判据是持久日志，不是界面**：`tools/inspect-session.mjs` 直读 `$DSH_HOME/sessions/--<cwd>--/<id>/session.v4.jsonl.zstd`（也接受导出 `.zip` 与已解压的 `.jsonl`），按 `source.kind === 'reasoning-summary'` 分类，打印会话/路由/配置行/插件活动/投递/kinds 与一条 verdict；退出码 `0` 活跃、`1` 未活动、`2` 读不出来。用法：
 
@@ -233,12 +233,14 @@ node tools/inspect-session.mjs <目标> --json   # 机读输出
 
 **实测（2026-09-30，宿主 0.2.0-rc.2）**：新会话 `session-6a9059a5-…` 判 ACTIVE——协议上下文 1 段（seq 24，1166 字符，无 `form`）、relay 6 次（5 完整 + 1 `missing`）、投递 6 次全部有持久对应、kinds 去重后 `reasoning-summary` 7 条、旧形状 `plugin` 0 条。而**本工作区的长会话判 INACTIVE 且不是故障**：它当前路由 `parkgarden/deepseek-v4.1-flash` 不在配置的两条里，插件按设计不介入（该会话里 460 条 `plugin:reasoning-summary` 是迁移前形状，工具会单独标出来）。这两条合起来正好说明为什么"界面没动静"不能拿来当判据。
 
+**实测（2026-12-15，宿主 0.3.0-rc.2，隔离环境 `_rc2/reasoning-summary/`）**：脚本化 provider 跑完一个两轮 turn（4 步、41 条事件），工具判 ACTIVE——协议上下文 1 段（seq 20，1166 字符，无 `form`）、relay 1 次（complete）、投递 1 次且有持久对应、kinds 为 `model 4, user 2, tool 2, reasoning-summary 2, runtime-context 1`。同一份日志里路由取自 `request/context`（该会话没有 `model/selection`），说明取值回退链仍然成立。**这一代的聊天会画出这两行**（`context` 节点默认可见），所以"看到提示"可以当辅助信号，计数仍看日志。
+
 ### 19. 0.2.2-rc.5 迁移：协议面一条没动，共享表单一去不返
 
 两条半边这次的命运完全不同，必须分开判断：
 
 - **宿主半边：零改动。** 逐项核对过（判据是 rc.5 的声明文件，不是文档）：九个订阅的事件名全部仍在 `Events` 里（`system-prompt/assemble`、`agent/pre-step`、`llm/stream`、`tools/result`、`session/event`、`agent/request-error`、`agent/disposed`、`agent/turn-stopping`、`agent/error`）；`agent/pre-step` 的 payload 仍是 `{ agent, messages, turn, step, signal, modelSelection }`——**`signal` 还在**，而 `agent/pre-step`.`signal` 与 `llm/stream`.`signal` 是同一个对象这件事正是整个拦截链的识别依据，它一旦换成别的判据就会静默失效；`PreStepDecision.enter.messages`、`createUserMessage`、`Session.append` 的 `surfaceOp` 契约、`ContextFormed` 的 `relay`/`notice` 两个 form 全部原样。`tsc` 对 rc.5 类型零报错也印证了这一点。
-- **客户端半边：必须重写渲染层。** `@deepseek-ai/dsh-client-ui-primitives` 在 0.2.2-rc.5 的宿主树里**根本不存在**（336 个 `@deepseek-ai/*` 宿主包里没有这个名字），`SettingsForm` 随之消失。`plugins.row.config` 的 owner props 没变（仍是 `{ view, form? }`，`form` 仍是 `{ state, mutate }`），变的是**谁来画框和保存按钮**：现在的合约是条目自己画（`slot-contract.d.ts`：`page` 视图「renders the form with its save control」，官方 settings 页面也是各自手写 React + CSS）。于是 `SummaryCard` 改成自绘 `div.rs-form` + `div.rs-actions`，`status === 'unavailable'` 的提示也从"交给官方表单"改成自己画。`dsh.client.inject` 里删掉 `primitives`，构建产物因此只 `require('react')`——**旧产物在浏览器里会直接抛 `require` 失败，这是本次唯一真会坏的地方**。
+- **客户端半边：必须重写渲染层。** `@deepseek-ai/dsh-client-ui-primitives` 在 0.2.2-rc.5 的宿主树里**根本不存在**（336 个 `@deepseek-ai/*` 宿主包里没有这个名字），`SettingsForm` 随之消失。`plugins.row.config` 的 owner props 没变（仍是 `{ view, form? }`，`form` 仍是 `{ state, mutate }`），变的是**谁来画框和保存按钮**：现在的合约是条目自己画（`slot-contract.d.ts`：`page` 视图「renders the form with its save control」，官方 settings 页面也是各自手写 React + CSS）。于是 `SummaryCard` 改成自绘 `div.rs-form` + `div.rs-actions`，`status === 'unavailable'` 的提示也从"交给官方表单"改成自己画。`dsh.client.inject` 里删掉 `primitives`，构建产物因此只 `require('react')`——**旧产物在浏览器里会直接抛 `require` 失败，这是本次唯一真会坏的地方**。（**0.2.3 把 `primitives` 作为动态客户端包恢复，`SettingsForm` 回来了；本节这半边的结论只对 0.2.2 那一代成立，下一节记录 0.3.0 的回归与处置。**）
 
 **重写时顺手抓到的三个悬空样式变量**：自绘框之前，`.rs-catalog-error` 的 `--dsw-alias-label-error`、行悬停的 `--dsw-alias-bg-layer-4` 就已经在 rc.5 里**不存在**（主题 CSS 只定义到 `bg-layer-3`，错误色在 `--dsw-alias-state-error-primary`），而 `var()` 取不到变量是**静默继承**，不会报错——所以这两个是既有缺陷，只是没人看得出。现在四个新变量全部按宿主主题的真实定义取名（`--dsw-alias-button-primary-fill` / `-hover`、`--dsw-alias-label-on-color`、`--dsw-alias-interactive-bg-hover`），并且可以这样复核：把插件源码里所有 `var(--dsw-…)` 与主题包里 `--dsw-…:` 的定义集合求差，差集必须为空。
 
@@ -269,11 +271,51 @@ node tools/inspect-session.mjs <目标> --json   # 机读输出
 
 **它与线上宿主的关系**：这里的绿灯只证明"插件在 0.2.2-rc.5 上行为正确"，不证明线上已经加载；线上 profile 挂的是同一个工作区目录，只有用户手动重启后才会读到新的 `lib/` 与 `package.json`。而且**闸门方向是危险的**：peer 收窄成单臂 `^0.2.2-rc.5` 之后，宿主若起在 `0.2.2-rc.1`，本 bundle 会被判为不兼容并**静默跳过**（只剩一条 compatibility 警告）——所以重启前必须确认宿主确实起在 rc.5 或更高。
 
+### 19.2 0.3.0-rc.2 迁移：宿主半边未动，客户端补齐两处真不兼容
+
+本轮从 0.2.2-rc.5 升到 0.3.0-rc.2。判据是安装版的 `.d.ts`、加载时的宿主函数与真宿主端到端，不是升级文档。
+
+**宿主半边：零改动。** 九个订阅的事件名与 payload 逐项复对（`system-prompt/assemble`、`agent/pre-step`、`llm/stream`、`tools/result`、`session/event`、`agent/request-error`、`agent/disposed`、`agent/turn-stopping`、`agent/error`）；`agent/pre-step` 仍带 `signal`，`Session.append` 的 surface 契约、`deriveMessages()`、`ContextFormed` 的 `relay` / `notice`、`createUserMessage`、`agent.inject()` / `agent.steer()` 全部原样。`tsc` 对 rc.2 类型零报错，真宿主 e2e 又证明了整条拦截链。
+
+**客户端半边有两处真不兼容，都在运行期才炸。**
+
+- **模型目录换了命名空间。** `remote.session.modelCatalog()` 在 rc.2 不存在，目录改由 `remote.models.catalog()` 提供（`dsh-api-settings-controller` 的 `ModelController.catalog()`，返回 `{ ok, value: { groups, failures, default } }`）。旧调用只会让卡片打出 `host remote.session namespace is unavailable`，页面退化成"已保存但当前不可用"，**不报错、不崩**。浏览器侧 `inject` 因此把 `remote.session` 换成 `remote.models`；`dsh.client.inject` 不变，命名空间仍由 `@deepseek-ai/dsh-api-remotes` 挂载。
+- **`SettingsForm` 回来了。** 0.2.2 删除的 `@deepseek-ai/dsh-client-ui-primitives` 在 0.2.3 以动态客户端包恢复，rc.2 的官方设置页（`settings-agent-loop` / `settings-shell` / `settings-subagent` / `settings-web-search`）都 mount 它。自绘的 `.rs-form` / `.rs-actions` / 保存按钮 / 失败提示 / read-only 提示整块删除，改为 `e(SettingsForm, { labels, state, onSave, onDiscard }, controls)`；状态由 `form.state` 与本地 draft 派生（`available = status === 'ready'`、`dirty`、`saving`、`failed`、`invalid: false`）。它在 unmount 时调用 `onDiscard`，所以本插件不再有"放弃修改"按钮，locale 里只为自绘按钮存在的 `discard` 键一并删除。`dsh.client.inject` 加 `@deepseek-ai/dsh-client-ui-primitives`，`require` 走 `/client` 子路径；主题变量集合复核仍为空差集。
+
+**测试面跟着宿主 API 搬了两处。**
+
+- **具体 `Session` 类搬走了。** `@deepseek-ai/dsh-session` 现在只导出接口，类在 `@deepseek-ai/dsh-session-store`，而且没有 `Session.create`。测试改用 `Session.fromData(new ArraySessionData(checkSessionLog(...), {}), { mode: 'create' })`；`dsh-session-data` / `dsh-session-store` 只进 `devDependencies`，运行期不加载。
+- **跨插件契约测试的 fixture 不能再手抄。** `dsh-repeat-tool-reminder` 的 `Config` 新增了 `restartCountAfter`，且 `tools/post-execute` 现在把归一化结果作为第二个参数传进来（守卫读 `result.isError`）。测试改为用该包自己的 schema 填默认值、并给 waterfall 传 `{ isError: false }`——手抄字段的 fixture 会在下一次字段变更时把"守卫坏了"演成故障。
+
+**顺手修掉的两个遗留缺陷。**
+
+- **客户端 draft 同步在未就绪时会造成无限重渲染。** `value = form?.state.value ?? { models: [] }` 每次渲染都是一个新对象，而 effect 又无条件把空数组写回 state：真实 React 里引用每轮都变，会一直重渲染（测试桩不建模调度，所以一直没暴露）；`unavailable` 状态同样命中。现在以 `ready` 为门，并让空值共享一个常量，用例把"未就绪时 draft 引用不变"钉住。
+- **`tools/inspect-session.mjs` 只认带前缀的会话 id。** DSH 同时写 `session-<uuid>` 与裸 `<uuid>` 目录；按 id 查后者会报 `no live log`。现在两种形状都探测，`--json` 与退出码语义不变。
+
+**0.3.0-rc.2 的端到端复核（`_rc2/reasoning-summary/e2e.mjs`，34 条断言）**：
+
+| 路径 | 内容 |
+|---|---|
+| `_rc2/host/` | 其它插件共用的 `@deepseek-ai/dsh@0.3.0-rc.2` 安装（只读使用） |
+| `_rc2/reasoning-summary/home/profiles/rs/` | 本插件自己的 `DSH_HOME`；`dsh-base` + `dsh-web-app` + 本插件，junction 指回工作区仓库（脚本会按需重建） |
+| `_rc2/reasoning-summary/patches/probe.yml` | 补丁层把 `models` 设成合成路由 `rs-probe/probe-1` |
+| `_rc2/reasoning-summary/e2e.mjs` | 唯一入口：一次独立启动、34 条断言 |
+
+```powershell
+node C:\Users\ParkGarden\DSH_Workspace\CreatePlugin\_rc2\reasoning-summary\e2e.mjs
+```
+
+它不是 mock：真起 profile（`--port 0 --no-open`）、真建 Agent、真跑 Agent Loop，只有 provider 线由 `class ProbeAdapter extends LlmAdapter` 脚本化；工具步骤用一个自注册的 `probe_note`（隔离 profile 没有 agent preset，`ctx.tools.getAll(agent)` 是空的，别据此判断宿主的工具面）。断言覆盖：准入闸门与 npm 严格解析 → 显示元数据（`readPluginMeta` 必须给出**带语言键的对象**与 data-URL 图标）→ 启动 → 预热步不注入 → 第二个工具步注入一次协议上下文（且请求里只有一份）→ 工具步可见文本被扣下、只留 tool-call 块 → 真实 `tool/result` 成功 → relay 以 `[Action summary]` 进入下一步请求与持久历史 → 最终答复原样可见 → 第二轮不再注入、relay 仍随历史传递。
+
+**踩过的坑**：`ProbeAdapter.script` 里放的是"返回 chunk 数组的函数"，忘了调用就会在 `for (const chunk of next)` 抛 `next is not iterable`——这个错误看起来像宿主/插件坏了，实际是探针自己。会话标题也会走 `llm/stream` 且带 `purpose`，必须单独应答；`sessionId` 每次都要换。
+
+**它与线上宿主的关系**：这里的绿灯只证明"插件在 0.3.0-rc.2 上行为正确"，不证明 3080 已经加载；线上 profile 挂的是同一个工作区目录（连接点），只有 owner 手动重启后才会读到新的 `lib/` 与 `package.json`。重启前先确认 `dsh --version` 是 `0.3.0-rc.2` 或同 minor 的更高版本——收窄后的单臂 peer 会把上一代判为不兼容并**静默跳过**。
+
 ## 测试要点
 
 - **`core.test.mjs`**：纯函数。`inspectSummary` 的 complete/partial/missing 三态、最近邻配对与孤立标签、`normalizeTextBlocks` 的 `forcedStatus` 分支、`routeKey` 的分隔符语义。
 - **`runtime.test.mjs`**：用模拟 ctx 调 `apply`，这是唯一能覆盖事件注册路径的办法。重点是**时序**——relay 必须等所有根工具调用的 durable `tool/result` 提交后才进 inbox；`session/event` 在 `Session.append` 的发布边界内触发，所以改写 inbox 要放进 `queueMicrotask`，否则会撞上 append 自身。另有跨路由可见性、A/B/C/D 序列、设置禁用与重新启用、已准入步骤中途切换后仍跑完、同 session 标题/异信号辅助流隔离、工具结果去重、失败步骤隐藏文本但不建 relay、`prepared-call` 防御性回退；另有三个用例覆盖疑似空转放行：两个完整摘要且零工具调用时放行并注入插件提示（断言注入文本不含模型自己的摘要）、带真实工具调用的步骤不触发、单个摘要不触发。
-- **`client.test.mjs`**：唯一**真正执行** `lib/client.js` 的测试。先注入 `window.__ModuleLoader__` 捕获注册定义，再用桩 `require` 调用工厂、用模拟 ctx 调 `apply`，最后真的挂载一次两种视图。文件头把实测到的宿主契约写进注释与桩里（`plugins.row.config` 按 `<包名>#<行 id>` 分派、owner props 是 `{ view, form? }`、`configForms.whileServed` 限定注册存活、`mutate(ops, revision)` 返回是否被接受、**page 视图由条目自绘框与保存控件**）——**桩一旦与真实契约漂移，测试就从"发现缺陷"变成"掩盖缺陷"**（guide/verification-method.md「验证本身也会骗你」）。桩里的假 `locale` 服务**故意不提供 `bind`**，这样"自己 bind 一个翻译器"会立刻抛错而不是静默遮蔽座位组合出来的 `t`；`require` 桩现在**只接受 `react`**，任何"再 require 一个宿主任意包"的写法都会当场抛错。
+- **`client.test.mjs`**：唯一**真正执行** `lib/client.js` 的测试。先注入 `window.__ModuleLoader__` 捕获注册定义，再用桩 `require` 调用工厂、用模拟 ctx 调 `apply`，最后真的挂载一次两种视图。文件头把实测到的宿主契约写进注释与桩里（`plugins.row.config` 按 `<包名>#<行 id>` 分派、owner props 是 `{ view, form? }`、`configForms.whileServed` 限定注册存活、`mutate(ops, revision)` 返回是否被接受、**page 视图 mount 官方 `SettingsForm`**，断言落在它的 `labels` / `state` / `onSave` / `onDiscard` 上）——**桩一旦与真实契约漂移，测试就从"发现缺陷"变成"掩盖缺陷"**（guide/verification-method.md「验证本身也会骗你」）。桩里的假 `locale` 服务**故意不提供 `bind`**，这样"自己 bind 一个翻译器"会立刻抛错而不是静默遮蔽座位组合出来的 `t`；`require` 桩**只接受 `react` 与 `@deepseek-ai/dsh-client-ui-primitives/client`**，任何"再 require 一个宿主任意包"的写法都会当场抛错。另有一条用例把"未就绪的表单不会每轮替换 draft"钉住：桩不建模调度，所以真实 React 的无限重渲染只能靠状态引用断言来防。
 - **跨插件契约**：用**真实的** `dsh-repeat-tool-reminder` 代码验证"注入的消息不会重置它的重复计数"（该守卫只注册两个 handler、不依赖其它服务，所以能用两行 `ctx.on` 装进同一进程），并配一条**反向对照**——同样大小的 pre-step 批次里换成 `source.kind === 'user'` 的消息时链确实会被清除。没有这条对照，主测试可能因为"清除分支从未执行"而通过。这也是 `@deepseek-ai/dsh-repeat-tool-reminder` 出现在 `devDependencies` 里的**唯一**原因：本包从不 import 它，只有测试加载它，请勿当成未使用的残留删除。
 - **检查器必须先验红**：断言里凡是出现"用正则/转义去匹配常量"的写法，都要先拿一个必然含元字符的样本确认它真的会失败。本项目就抓到过一条：`new RegExp(TEXT.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&'))` 的字符类提前闭合，实测一个字符都不转义，只因为常量里唯一的元字符是 `.`（不转义也能以通配符匹配自己）才一直通过。现在改用 `includes`。
 
@@ -304,18 +346,18 @@ node tools/inspect-session.mjs <目标> --json   # 机读输出
 
 | 包 | 版本 | 用途 |
 |---|---|---|
-| `@deepseek-ai/cordis` | `^4.1.0` | 插件框架、`Volatile` 类型（走自己的版本线；0.2.2-rc.5 的宿主钉 `~4.1.0`） |
-| `@deepseek-ai/dsh-agent` | `^0.2.2-rc.5` | `Agent`、`agent/pre-step` 等事件、`steer()` |
-| `@deepseek-ai/dsh-llm` | `^0.2.2-rc.5` | `llm/stream` 瀑布、`StreamChunk`、`createUserMessage`、`MessageSourceMap`（本插件往它上面合并自己的 kind） |
-| `@deepseek-ai/dsh-system-prompt` | `^0.2.2-rc.5` | `system-prompt/assemble` 里取最终 route |
-| `@deepseek-ai/dsh-tools` | `^0.2.2-rc.5` | `tools/result` 事件 |
-| `@deepseek-ai/schemastery` | `~3.19.0` | 配置校验，**唯一真实的 `dependencies`**；用 `~` 是硬要求，`.volatile()` 在 3.18.2 里不存在，且只有跟住宿主这一行才能保证同一进程里只有一份 |
+| `@deepseek-ai/cordis` | `^4.2.0` | 插件框架、`Volatile` 类型（走自己的版本线；0.3.0-rc.2 的宿主钉 `~4.2.0`） |
+| `@deepseek-ai/dsh-agent` | `^0.3.0-rc.2` | `Agent`、`agent/pre-step` 等事件、`steer()` |
+| `@deepseek-ai/dsh-llm` | `^0.3.0-rc.2` | `llm/stream` 瀑布、`StreamChunk`、`createUserMessage`、`MessageSourceMap`（本插件往它上面合并自己的 kind） |
+| `@deepseek-ai/dsh-system-prompt` | `^0.3.0-rc.2` | `system-prompt/assemble` 里取最终 route |
+| `@deepseek-ai/dsh-tools` | `^0.3.0-rc.2` | `tools/result` 事件 |
+| `@deepseek-ai/schemastery` | `~3.20.0` | 配置校验，**唯一真实的 `dependencies`**；用 `~` 是硬要求，`.volatile()` 在 3.18.2 里不存在，且只有跟住宿主这一行才能保证同一进程里只有一份 |
 
-已测试版本：**DSH v0.2.2-rc.5**（2026-11），单基线。更早的宿主（`0.2.0-rc.2` / `0.2.1-rc.2`）已不再维护，`peerDependencies` 也不再为其留窗口。升级 DSH 后逐个核对**值导入**是否仍是宿主导出（过渡 API 会悄悄变成内部符号，插件解析到自己的私有副本时永远看不见）。
+已测试版本：**DSH v0.3.0-rc.2**（2026-12），单基线。`0.2.2-rc.5` 及更早的宿主不再维护，`peerDependencies` 也不再为其留窗口。升级 DSH 后逐个核对**值导入**是否仍是宿主导出（过渡 API 会悄悄变成内部符号，插件解析到自己的私有副本时永远看不见）。
 
 `dsh-settings` 已从 peer 与 devDeps 一起移除：配置不再经服务，宿主也不再需要我们声明它的类型增强。
 
-`devDependencies` 里的宿主包**钉死到基线精确版本**（`4.1.0` / `0.2.2-rc.5`）：连接点安装时插件解析到的是自己 `node_modules` 里的副本，写范围就会对着与线上不同的宿主做类型检查与测试；端到端曾在 `_rc5/` 隔离环境中复核，该环境已删除（当时的记录见「19.1」）。`@deepseek-ai/dsh-client-ui-settings`（`ctx.configForms` 的提供方）与 `@deepseek-ai/dsh-repeat-tool-reminder`（跨插件契约测试）同样只在 `devDependencies` 里。
+`devDependencies` 里的宿主包**钉死到基线精确版本**（`4.2.0` / `0.3.0-rc.2`）：连接点安装时插件解析到的是自己 `node_modules` 里的副本，写范围就会对着与线上不同的宿主做类型检查与测试；端到端在 `_rc2/reasoning-summary/` 隔离环境中复核（运行方式见「19.2」）。`@deepseek-ai/dsh-client-ui-settings`（`ctx.configForms` 的提供方）、`@deepseek-ai/dsh-repeat-tool-reminder`（跨插件契约测试），以及只用于构造真实 `Session` 的 `dsh-session-data` / `dsh-session-store` 同样只在 `devDependencies` 里。
 
 `import type {} from '@deepseek-ai/dsh-…'` 是**类型增强导入**，只在类型层存在：这些包把各自的事件并进 Cordis 的 `Events` 接口，不加载声明文件就没有订阅事件名的类型。当前 `dsh-agent` 与 `dsh-llm` 是真的在导入类型（`Agent`、`PreStepDecision`、`StreamChunk`、`ConversationMessage`、`ContextFormed`），**只有 `dsh-system-prompt` 与 `dsh-tools` 是纯增强**——`system-prompt/assemble` 只由 `dsh-system-prompt` 声明，它若只作为 `dsh-agent` 的传递依赖出现就属于巧合而非依赖。`import type {}` 在运行时被完全擦除，因此不会拉进宿主包的私有副本，也不会被 `noUnusedLocals` 报为未使用；反过来，这些行看起来"没用到"也不要删。
 
@@ -323,7 +365,7 @@ DSH 升级后按 `PLUGIN_RELEASE_GUIDE.md`「DSH 升级后的复核」重新核�
 
 工作区级文档 `PLUGIN_RELEASE_GUIDE.md`（位于仓库外的 `DSH_Workspace/CreatePlugin/`，**不随 git 分发**）收录了更完整的开发、发布与排错经验：构建提交纪律、连接点安装的连带后果、模型文案的落点与取证、`tsc` 拼接缝等。开发时对照查阅。
 
-**版本号怎么算、什么时候改，也以它为准**（「插件版本号」一节）：号写成「支持窗口下界的宿主版本收掉预发布里的点 + `.<n>`」；窗口收窄回单代后，上界由 `peerDependencies` 与 README 直接表达，不再需要 `||` 拼臂。本次 tuple 迁移按保留点的 `rc.5.N` 形状写成 **`0.2.2-rc.5.1`**（跨 tuple 换形状不会降级：`semver.compare('0.2.2-rc.5.1','0.2.0-rc2.2') = 1`，且 `satisfies('0.2.2-rc.5.1','^0.2.2-rc.5')` 为真，所以号仍落在 peer 声明的放行区间里）。而**改号只在用户要求时发生**——用户会在推送前提出，没提就不要动 `package.json` 的 `version`，也不要追问"要不要升号／要不要推送"。
+**版本号怎么算、什么时候改，也以它为准**（「插件版本号」一节）：号写成「支持窗口下界的宿主版本 + 面向该宿主的发布序号」；窗口收窄回单代后，上界由 `peerDependencies` 与 README 直接表达，不再需要 `||` 拼臂。本次 tuple 迁移按保留点的 `rc.2.N` 形状写成 **`0.3.0-rc.2.1`**（跨 tuple 换形状不会降级：`semver.compare('0.3.0-rc.2.1','0.2.2-rc.5.1') = 1`，且 `satisfies('0.3.0-rc.2.1','^0.3.0-rc.2')` 为真，所以号仍落在 peer 声明的放行区间里）。而**改号只在用户要求时发生**——用户会在推送前提出，没提就不要动 `package.json` 的 `version`，也不要追问"要不要升号／要不要推送"。
 
 ## 许可证
 
