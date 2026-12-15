@@ -114,14 +114,24 @@ function readLogText(path) {
   return bytes.toString('utf8')
 }
 
-/** Locate a Session's live log under the harness home. */
+/**
+ * Locate a Session's live log under the harness home.
+ *
+ * DSH writes both id shapes: an ACP-generated `session-<uuid>` and a bare
+ * `<uuid>`. A caller that passes one form must still find the other (the id it
+ * has came from an environment variable, a path, or a person, not from a
+ * promise about the prefix), so both candidates are probed.
+ */
 function findLiveLog(sessionId, home) {
   const root = join(home, 'sessions')
   if (!existsSync(root)) return undefined
+  const ids = sessionId.startsWith('session-')
+    ? [sessionId, sessionId.slice('session-'.length)]
+    : [sessionId, `session-${sessionId}`]
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue
-    for (const name of ['session.v4.jsonl.zstd', 'session.v4.jsonl']) {
-      const candidate = join(root, entry.name, sessionId, name)
+    for (const id of ids) for (const name of ['session.v4.jsonl.zstd', 'session.v4.jsonl']) {
+      const candidate = join(root, entry.name, id, name)
       if (existsSync(candidate)) return candidate
     }
   }
@@ -372,9 +382,9 @@ if (target === undefined) {
   // resulting "no live log for session-<path>" hides the real problem.
   fail(`no such log file: ${resolve(target)}`)
 } else {
-  const id = target.startsWith('session-') ? target : `session-${target}`
-  logPath = findLiveLog(id, home)
-  if (logPath === undefined) fail(`no live log for ${id}; pass the exported .jsonl or .zip path instead`)
+  // Both id shapes exist on disk; findLiveLog probes the other form too.
+  logPath = findLiveLog(target, home)
+  if (logPath === undefined) fail(`no live log for ${target}; pass the exported .jsonl or .zip path instead`)
 }
 
 let events
