@@ -40,6 +40,10 @@ window.__ModuleLoader__.load({
   id: PLUGIN_ID,
   factory: (require) => {
     const React: any = require('react')
+    // The official form frame: read-only notice, save control, and failure
+    // notice. DSH 0.2.2 removed this primitive, and 0.2.3 restored it as a
+    // dynamic client package; the card owns only its route list again.
+    const { SettingsForm } = require('@deepseek-ai/dsh-client-ui-primitives/client')
     const e = React.createElement
     const { useEffect, useMemo, useState } = React
 
@@ -47,18 +51,19 @@ window.__ModuleLoader__.load({
     type CatalogModel = { id: string; name?: string; description?: string }
     type CatalogGroup = { id: string; name?: string; models?: CatalogModel[] }
     /**
-     * Direct answer of the Host `session/modelCatalog` Remote method. The
-     * generated remote face answers `{ ok, value }` / `{ ok, error }` without a
-     * second result envelope.
+     * Direct answer of the Host `models/catalog` Remote method. The generated
+     * remote face answers `{ ok, value }` / `{ ok, error }` without a second
+     * result envelope. DSH 0.3.0 moved this method off `remote.session`; the
+     * catalog now belongs to the model controller's `remote.models` namespace.
      */
     type CatalogResponse = {
       ok: boolean
       value?: { groups?: CatalogGroup[] }
       error?: { code?: string; message?: string }
     }
-    /** The `remote.session` namespace service mounted by the Remote assembly. */
-    type SessionFace = {
-      modelCatalog(): Promise<CatalogResponse>
+    /** The `remote.models` namespace service mounted by the Remote assembly. */
+    type CatalogFace = {
+      catalog(): Promise<CatalogResponse>
     }
     type Snapshot = {
       status: 'loading' | 'ready' | 'unavailable'
@@ -89,7 +94,6 @@ window.__ModuleLoader__.load({
       save: '保存',
       saving: '保存中…',
       saveFailed: '保存失败，请重试。',
-      discard: '放弃修改',
       catalogFailed: '模型目录加载失败；已保存的选择不会被自动删除。',
     }
     const en: Record<string, string> = {
@@ -107,7 +111,6 @@ window.__ModuleLoader__.load({
       save: 'Save',
       saving: 'Saving…',
       saveFailed: 'Save failed; please try again.',
-      discard: 'Discard changes',
       catalogFailed: 'The model catalog could not be loaded; saved selections were not removed.',
     }
 
@@ -125,6 +128,11 @@ window.__ModuleLoader__.load({
     function displayName(model: CatalogModel): string {
       return typeof model.name === 'string' && model.name !== model.id ? model.name : model.id
     }
+
+    // One shared empty document so `value` keeps a stable identity while the
+    // Host form is still `loading` or `unavailable`; a fresh object per render
+    // would change the draft-sync effect's dependencies on every pass.
+    const EMPTY_VALUE: { models: Selection[] } = { models: [] }
 
     function ModelRow(props: any): any {
       const { item, providerName, modelName, available, checked, disabled, onToggle, t } = props
@@ -152,13 +160,13 @@ window.__ModuleLoader__.load({
       // The seat supplies `props.t` because the registration declares
       // `locale: NS`; the renderer composes it as `localeSeat(face, NS)`. The
       // contract is `t(key, params?)`, and the host translator substitutes the
-      // params it is given, so `{n}` is passed through rather than pre-rendered.
+      // params it is given (dsh-client-locale), so this wrapper only forwards
+      // them; re-substituting `{n}` here would be a second path for the same
+      // value and could only shadow it.
       const translate = props.t as (key: string, params?: { n?: number }) => unknown
-      const t = (key: string, ...args: any[]) => String(
-        translate(key, args.length > 0 ? { n: args[0] } : undefined),
-      ).replace(/\{n\}/g, String(args[0] ?? 0))
+      const t = (key: string, params?: { n?: number }) => String(translate(key, params))
       const form = props.form as ConfigPageForm | undefined
-      const sessionFace = props.sessionFace as () => SessionFace | undefined
+      const catalogFace = props.catalogFace as () => CatalogFace | undefined
       const [dirty, setDirty] = useState(false)
       const [saving, setSaving] = useState(false)
       const [failed, setFailed] = useState(false)
@@ -175,13 +183,15 @@ window.__ModuleLoader__.load({
       // and becomes `ready` once it holds one.
       const ready = form?.state.status === 'ready'
       const revision = form?.state.revision
-      const value = form?.state.value ?? { models: [] }
+      const value = form?.state.value ?? EMPTY_VALUE
 
       useEffect(() => {
-        if (!isPage || dirty) return
+        // A form that is not ready has no document to copy; syncing the empty
+        // placeholder would re-run on every render and keep replacing the draft.
+        if (!isPage || !ready || dirty) return
         setDraftModels(copySelections(form?.state.value))
         setFailed(false)
-      }, [isPage, revision, dirty, value])
+      }, [isPage, ready, revision, dirty, value])
 
       const loadCatalog = async () => {
         setCatalogError(null)
@@ -189,11 +199,11 @@ window.__ModuleLoader__.load({
           // The namespace is a Cordis service mounted by the Host Remote
           // assembly, so resolve it per call instead of caching a face that may
           // still be absent (or replaced) at activation time.
-          const face = typeof sessionFace === 'function' ? sessionFace() : undefined
-          if (!face || typeof face.modelCatalog !== 'function') {
-            throw new Error('host remote.session namespace is unavailable')
+          const face = typeof catalogFace === 'function' ? catalogFace() : undefined
+          if (!face || typeof face.catalog !== 'function') {
+            throw new Error('host remote.models namespace is unavailable')
           }
-          const response = await face.modelCatalog()
+          const response = await face.catalog()
           if (!response || typeof response.ok !== 'boolean') {
             throw new Error('host model catalog answered an unknown shape')
           }
@@ -231,14 +241,10 @@ window.__ModuleLoader__.load({
       // The summary entry is the row's one-liner; only the page entry has a form.
       if (props.view !== 'page') return e('span', null, t('description'))
       // A page entry mounted without a form has no state to read at all, and a
-      // form that is still `loading` must render nothing so the unavailable
-      // notice cannot flash on every row open while the describe read is in
-      // flight. `unavailable` — a namespace the Host serves no document for —
-      // is drawn here, because no shared primitive owns that notice any more.
+      // form that is still `loading` must render nothing so the official
+      // unavailable notice cannot flash while the describe read is in flight.
+      // The `unavailable` state itself is drawn by `SettingsForm`.
       if (form === undefined || form.state.status === 'loading') return null
-      if (form.state.status === 'unavailable') {
-        return e('p', { className: 'rs-notice', role: 'status' }, t('formUnavailable'))
-      }
 
       // Candidate rows mirror the sibling cards on this surface exactly: a row
       // exists for every catalog model plus every saved route that is no longer
@@ -300,7 +306,7 @@ window.__ModuleLoader__.load({
       const controls = e('div', { className: 'rs-field' },
         e('div', { className: 'rs-model-title' },
           e('span', { className: 'rs-model-label' }, t('models')),
-          e('span', { className: 'rs-count' }, t('selected', draftModels.length)),
+          e('span', { className: 'rs-count' }, t('selected', { n: draftModels.length })),
         ),
         e('p', { className: 'rs-hint' }, t('modelsHint')),
         catalogError !== null ? e('div', { className: 'rs-catalog-error', role: 'alert' },
@@ -327,50 +333,27 @@ window.__ModuleLoader__.load({
         catalog && catalog.length === 0 && effective.size === 0 ? e('p', { className: 'rs-notice' }, t('noModels')) : null,
       )
 
-      // The frame, the save control, and the failure notice belong to this
-      // entry: DSH 0.2.2 dropped the shared `SettingsForm` primitive, so every
-      // configuration page draws its own. The page still owns the title, icon,
-      // and crumb; this fragment is the body alone.
-      return e('div', { className: 'rs-form' },
-        controls,
-        e('div', { className: 'rs-actions' },
-          !writable
-            ? e('span', { className: 'rs-readonly' }, t('readOnly'))
-            : failed
-              ? e('span', { className: 'rs-failure', role: 'alert' }, t('saveFailed'))
-              : null,
-          e('button', {
-            type: 'button',
-            className: 'rs-secondary',
-            disabled: !writable || saving || !dirty,
-            onClick: discard,
-          }, t('discard')),
-          e('button', {
-            type: 'button',
-            className: 'rs-primary',
-            // A page whose Host document refuses writes cannot save at all, and
-            // saving an unchanged draft would only burn a revision.
-            disabled: !writable || saving || !dirty,
-            onClick: () => { void save() },
-          }, saving ? t('saving') : t('save')),
-        ),
-      )
+      // The official form owns the frame, the read-only notice, the failure
+      // notice, and the save control; this entry owns only the route list.
+      // `SettingsForm` discards staged edits when the page unmounts, so it
+      // offers no discard control of its own.
+      return e(SettingsForm, {
+        labels: {
+          unavailable: t('formUnavailable'),
+          readOnly: t('readOnly'),
+          saveFailed: t('saveFailed'),
+          save: t('save'),
+          saving: t('saving'),
+        },
+        state: { available: ready, writable, dirty, invalid: false, saving, failed },
+        onSave: save,
+        onDiscard: discard,
+      }, controls)
     }
 
-    // The page body's own frame plus the field and route-list rules. The page
-    // header, the crumb, and the row's one-liner stay the host's; everything
-    // below the header is this entry's, including the save control.
+    // The route-list rules only: the frame, notices, and save control belong to
+    // the official `SettingsForm` primitive.
     const css = `
-      .rs-form { display: grid; gap: 12px; }
-      .rs-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; border-top: .5px solid var(--dsw-alias-border-l3); padding-top: 12px; }
-      .rs-actions > .rs-readonly, .rs-actions > .rs-failure { margin-right: auto; font-size: 12px; line-height: 1.5; }
-      .rs-readonly { color: var(--dsw-alias-label-tertiary); }
-      .rs-failure { color: var(--dsw-alias-state-error-primary); }
-      .rs-primary, .rs-secondary { cursor: pointer; border-radius: 6px; padding: 5px 14px; font: inherit; font-size: 13px; line-height: 20px; }
-      .rs-primary { color: var(--dsw-alias-label-on-color); background: var(--dsw-alias-button-primary-fill); border: .5px solid transparent; }
-      .rs-primary:not(:disabled):hover { background: var(--dsw-alias-button-primary-hover); }
-      .rs-secondary { color: var(--dsw-alias-label-primary); background: transparent; border: .5px solid var(--dsw-alias-border-l4); }
-      .rs-primary:disabled, .rs-secondary:disabled { cursor: default; opacity: .5; }
       .rs-field { display: grid; gap: 10px; padding: 12px 0; }
       .rs-model-title { display: flex; align-items: center; gap: 8px; }
       .rs-model-label { min-width: 0; color: var(--dsw-alias-label-primary); font-size: 13px; font-weight: 500; line-height: 1.5; }
@@ -403,16 +386,16 @@ window.__ModuleLoader__.load({
       const configForms = ctx.configForms
       const locale = ctx.locale
       if (!slots || !configForms || !locale) return
-      // The Host model catalog lives on the `remote.session` namespace service.
+      // The Host model catalog lives on the `remote.models` namespace service.
       // Resolve it through the container per call: the namespace is mounted
       // asynchronously by the Remote assembly and is replaced on reconnect, so
       // a reference captured at activation time can be absent or stale.
-      const sessionFace = (): SessionFace | undefined => {
-        const viaNamespace = typeof ctx.get === 'function' ? ctx.get('remote.session') : undefined
-        if (viaNamespace !== undefined) return viaNamespace as SessionFace
+      const catalogFace = (): CatalogFace | undefined => {
+        const viaNamespace = typeof ctx.get === 'function' ? ctx.get('remote.models') : undefined
+        if (viaNamespace !== undefined) return viaNamespace as CatalogFace
         const remote = typeof ctx.get === 'function' ? ctx.get('remote') : ctx.remote
-        const viaParent = remote === undefined || remote === null ? undefined : remote.session
-        return viaParent as SessionFace | undefined
+        const viaParent = remote === undefined || remote === null ? undefined : remote.models
+        return viaParent as CatalogFace | undefined
       }
       ctx.effect(() => locale.register(NS, { zh, en }), 'reasoning-summary: locale dictionaries')
       // The registration declares `locale: NS`, which is what puts the
@@ -427,11 +410,11 @@ window.__ModuleLoader__.load({
         name: 'plugins.row.config',
         key: `${PLUGIN_ID}#${NS}`,
         locale: NS,
-      }, (props: any) => e(SummaryCard, { ...props, sessionFace })))), 'reasoning-summary: configuration page')
+      }, (props: any) => e(SummaryCard, { ...props, catalogFace })))), 'reasoning-summary: configuration page')
     }
 
-    // `remote.session` gates activation on the namespace being mounted, so the
+    // `remote.models` gates activation on the namespace being mounted, so the
     // first catalog read cannot race the Host Remote assembly.
-    return { apply, inject: ['slots', 'configForms', 'locale', 'remote', 'remote.session'] }
+    return { apply, inject: ['slots', 'configForms', 'locale', 'remote', 'remote.models'] }
   },
 })

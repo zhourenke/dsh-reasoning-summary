@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 
 // ---------------------------------------------------------------------------
 // The host contracts this file models, as measured from the installed
-// 0.2.0-rc.2 packages. Keep the citations when editing: a mock that drifts from
+// 0.3.0-rc.2 packages. Keep the citations when editing: a mock that drifts from
 // the real contract hides defects instead of catching them (a "false green" —
 // see PLUGIN_RELEASE_GUIDE.md -> guide/verification-method.md "验证本身也会骗你").
 //
@@ -39,13 +39,15 @@ import { readFileSync } from 'node:fs'
 //    than overwriting a concurrent write
 //    (dsh-client-ui-settings/lib/types/client/config-form-types.d.ts).
 //
-// 5. The page body now draws its own frame. DSH 0.2.2 removed the shared
-//    `SettingsForm` primitive (`@deepseek-ai/dsh-client-ui-primitives` is no
-//    longer a package of the host tree at all), and `plugins.row.config` owners
-//    render the form together with its save control
-//    (dsh-client-ui-plugin-manager/lib/types/client/slot-contract.d.ts: the
-//    `page` view "renders the form with its save control"). The card therefore
-//    owns `div.rs-form` with `div.rs-actions`, and `require` reaches only `react`.
+// 5. The official form frame is back. DSH 0.2.2 removed the shared
+//    `SettingsForm` primitive; 0.2.3 restored `@deepseek-ai/dsh-client-ui-primitives`
+//    as a dynamic client package, and 0.3.0's official settings pages mount it
+//    again (dsh-client-ui-settings-agent-loop/lib/client.js). Its props are
+//    `{ labels, state: SettingsFormShell, onSave, onDiscard, children }`; the
+//    form renders the read-only and unavailable notices, the failure notice, and
+//    the save control, and calls `onDiscard` when it unmounts. The card therefore
+//    owns the route list only and reaches the primitive through
+//    `require('@deepseek-ai/dsh-client-ui-primitives/client')`.
 //
 // NOT modelled here: React's reconciler and hook semantics (the stub keeps
 // per-slot state and replays only the passes a test drives — no scheduling, no
@@ -84,6 +86,11 @@ function makeRequire() {
   const hooks = { slots: [], cursor: 0 }
   const require = (id) => {
     requested.push(id)
+    if (id === '@deepseek-ai/dsh-client-ui-primitives/client') {
+      // The card passes the frame's props and children; the primitive itself is
+      // the host's code, so the stub only marks the element for assertions.
+      return { SettingsForm: function SettingsForm() { return null } }
+    }
     if (id === 'react') {
       return {
         createElement: (component, props, ...children) => {
@@ -113,26 +120,21 @@ function makeRequire() {
 }
 
 /**
- * The page body's own frame, as the card draws it. `dirty`, `saving`, `failed`
- * and `readOnly` are read back off the rendered controls rather than off
- * internal state, so a test proves what the person sees.
+ * The official form frame as the card mounted it: its props are the whole
+ * contract this entry has with the primitive (labels, state, save, discard),
+ * and the route field is its only child.
  */
 function frameOf(elements) {
-  const frame = findElement(elements, (el) => el.component === 'div' && el.props?.className === 'rs-form')
+  const frame = findElement(elements, (el) => el.component?.name === 'SettingsForm')
   if (!frame) return undefined
-  const actions = frame.children.find((child) => child?.props?.className === 'rs-actions')
-  const buttons = actions.children.filter((child) => child?.component === 'button')
-  const discard = buttons.find((button) => button.props.className === 'rs-secondary')
-  const save = buttons.find((button) => button.props.className === 'rs-primary')
+  const field = frame.children.find((child) => child?.props?.className === 'rs-field')
   return {
     frame,
-    actions,
-    discard,
-    save,
-    field: frame.children.find((child) => child?.props?.className === 'rs-field'),
-    dirty: save !== undefined && save.props.disabled === false,
-    failed: actions.children.some((child) => child?.props?.className === 'rs-failure'),
-    readOnly: actions.children.some((child) => child?.props?.className === 'rs-readonly'),
+    labels: frame.props.labels,
+    state: frame.props.state,
+    save: frame.props.onSave,
+    discard: frame.props.onDiscard,
+    field,
   }
 }
 
@@ -155,7 +157,7 @@ function makeCtx(options = {}) {
     locales: [],
     effects: 0,
     whileServed: [],
-    modelCatalogCalls: 0,
+    catalogCalls: 0,
     styleAppends: 0,
   }
   const value = { models: options.models ?? [] }
@@ -199,23 +201,23 @@ function makeCtx(options = {}) {
   // a plain property, which is the last-resort resolution path.
   if (!options.withoutGet) {
     ctx.get = (name) => {
-      if (name === 'remote.session') return options.viaNamespace
+      if (name === 'remote.models') return options.viaNamespace
       if (name === 'remote') return options.viaRemoteParent
       return undefined
     }
   }
-  if (options.propertyParent !== undefined) ctx.remote = { session: options.propertyParent }
+  if (options.propertyParent !== undefined) ctx.remote = { models: options.propertyParent }
   if (options.withCatalog) {
     const face = {
-      modelCatalog: async () => {
-        state.modelCatalogCalls += 1
+      catalog: async () => {
+        state.catalogCalls += 1
         return { ok: true, value: { groups: options.groups ?? [] } }
       },
     }
-    if (options.withoutGet) ctx.remote = { session: face }
+    if (options.withoutGet) ctx.remote = { models: face }
     else {
       const base = ctx.get
-      ctx.get = (name) => (name === 'remote.session' ? face : base(name))
+      ctx.get = (name) => (name === 'remote.models' ? face : base(name))
     }
   }
   return { ctx, state, form }
@@ -273,10 +275,11 @@ test('the factory returns the plugin contract and requests only host modules', (
   const { require, requested } = makeRequire()
   const plugin = definition.factory(require)
   assert.equal(typeof plugin.apply, 'function')
-  assert.deepEqual(plugin.inject, ['slots', 'configForms', 'locale', 'remote', 'remote.session'])
-  // Only react: the shared settings primitive is gone from the host tree, so
-  // nothing else may be requested.
-  assert.deepEqual(requested.sort(), ['react'])
+  // `remote.models` is the namespace the model catalog belongs to since DSH
+  // 0.3.0; the session namespace no longer carries it. `ui-primitives` is the
+  // official form frame's package, restored as a dynamic client package.
+  assert.deepEqual(plugin.inject, ['slots', 'configForms', 'locale', 'remote', 'remote.models'])
+  assert.deepEqual(requested.sort(), ['@deepseek-ai/dsh-client-ui-primitives/client', 'react'])
 })
 
 test('apply claims the plugin row seat while the Host serves the namespace', () => {
@@ -319,12 +322,12 @@ test('the page one-liner renders the description and never reaches the Host', ()
   assert.equal(card.children[0], t('description'))
   // The one-liner is drawn once per row in a list, so it must not ask the Host
   // for a model catalog.
-  assert.equal(state.modelCatalogCalls, 0)
+  assert.equal(state.catalogCalls, 0)
   // It must not build the settings form either.
   assert.equal(frameOf(elements), undefined)
 })
 
-test('the page body draws its own frame over the Host form value', async () => {
+test('the page body hands the Host form value to the official settings form', async () => {
   const route = { provider: 'cotton-codex', model: 'gpt-5.6-luna' }
   const { require, elements } = makeRequire()
   const plugin = definition.factory(require)
@@ -338,23 +341,34 @@ test('the page body draws its own frame over the Host form value', async () => {
   assert.ok(card, 'a ready form must render the page')
   // The catalog read is fired by the page view.
   await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(state.modelCatalogCalls, 1)
+  assert.equal(state.catalogCalls, 1)
 
-  assert.equal(card.component, 'div')
+  assert.equal(card.component?.name, 'SettingsForm')
   const frame = frameOf(elements)
-  assert.ok(frame, 'the page body must be the entry\'s own frame')
-  assert.equal(frame.frame.props.className, 'rs-form')
-  // The route field is wrapped by the frame, and the save control is part of
-  // the body now that no shared primitive draws it.
-  assert.ok(frame.field, 'the frame must wrap the route field')
-  assert.equal(frame.discard.children[0], t('discard'))
-  assert.equal(frame.save.children[0], t('save'))
-  // A pristine page has nothing to commit, so both controls start disabled.
-  assert.equal(frame.dirty, false)
-  assert.equal(frame.save.props.disabled, true)
-  assert.equal(frame.discard.props.disabled, true)
-  assert.equal(frame.failed, false)
-  assert.equal(frame.readOnly, false)
+  assert.ok(frame, 'the page body must mount the official settings form')
+  // The primitive owns the frame, notices, and save control; the entry hands it
+  // the copy and the state a save would act on.
+  assert.equal(frame.labels.save, t('save'))
+  assert.equal(frame.labels.saving, t('saving'))
+  assert.equal(frame.labels.readOnly, t('readOnly'))
+  assert.equal(frame.labels.saveFailed, t('saveFailed'))
+  assert.equal(frame.labels.unavailable, t('formUnavailable'))
+  assert.equal(frame.state.available, true)
+  assert.equal(frame.state.writable, true)
+  // A pristine page has nothing to commit.
+  assert.equal(frame.state.dirty, false)
+  assert.equal(frame.state.saving, false)
+  assert.equal(frame.state.failed, false)
+  assert.equal(frame.state.invalid, false)
+  assert.equal(typeof frame.save, 'function')
+  assert.equal(typeof frame.discard, 'function')
+  assert.ok(frame.field, 'the form must wrap the route field')
+
+  // The seat translator substitutes `{n}` from the params it is handed
+  // (dsh-client-locale), so the card forwards the count and must not run a
+  // second substitution pass over the translated text.
+  const count = findElement(elements, (el) => el.props?.className === 'rs-count')
+  assert.equal(count.children[0], '1 model(s) selected')
 
   // The saved route is listed, checked, and still visible. The stub does not
   // expand nested function components, so the row element is expanded here — the
@@ -397,13 +411,30 @@ test('a loading form renders nothing so the unavailable notice cannot flash', ()
   assert.equal(frameOf(elements), undefined)
   // The catalog read is gated on readiness too: a list that cannot be drawn must
   // not cost a Host round trip.
-  assert.equal(state.modelCatalogCalls, 0)
+  assert.equal(state.catalogCalls, 0)
 })
 
-test('an unavailable form draws the notice here, since no primitive owns it', () => {
+test('a not-ready form never replaces the draft, so opening a row cannot loop', () => {
+  // The draft-sync effect must wait for `ready`: with no document to copy, a
+  // fresh empty array on every pass changes the state identity each render, and
+  // a real reconciler would keep re-rendering the page until it gives up.
+  const form = { state: { status: 'loading', value: undefined, writable: false }, mutate: async () => true }
+  const handle = makeRequire()
+  const plugin = definition.factory(handle.require)
+  const { ctx, state } = makeCtx({ form })
+  plugin.apply(ctx)
+
+  const props = { view: 'page', form, t: kitFor(state, NS) }
+  renderPass(state, props, handle)
+  const draft = handle.hooks.slots[3]
+  renderPass(state, props, handle)
+  assert.equal(handle.hooks.slots[3], draft, 'the draft slot must keep its identity while the form is not ready')
+})
+
+test('an unavailable form is handed to the official notice', () => {
   // `unavailable` is held while the Host serves no document for the namespace
-  // (dsh-client-ui-settings/lib/types/client/config-form-types.d.ts). With the
-  // shared primitive gone, this entry answers that state itself.
+  // (dsh-client-ui-settings/lib/types/client/config-form-types.d.ts). The
+  // official form renders that notice, so the entry must not draw its own.
   const form = { state: { status: 'unavailable', value: undefined, writable: false }, mutate: async () => true }
   const { require, elements } = makeRequire()
   const plugin = definition.factory(require)
@@ -411,13 +442,12 @@ test('an unavailable form draws the notice here, since no primitive owns it', ()
   plugin.apply(ctx)
 
   const t = kitFor(state, NS)
-  const { card } = render(state, { view: 'page', form, t })
-  assert.equal(card.component, 'p')
-  assert.equal(card.props.role, 'status')
-  assert.equal(card.props.className, 'rs-notice')
-  assert.equal(card.children[0], t('formUnavailable'))
-  assert.equal(frameOf(elements), undefined)
-  assert.equal(state.modelCatalogCalls, 0)
+  render(state, { view: 'page', form, t })
+  const frame = frameOf(elements)
+  assert.equal(frame.state.available, false)
+  assert.equal(frame.labels.unavailable, t('formUnavailable'))
+  // No document to draw means no catalog round trip.
+  assert.equal(state.catalogCalls, 0)
 })
 
 test('a saved route missing from the catalog stays listed as unavailable', async () => {
@@ -481,7 +511,7 @@ test('save commits one revision-fenced write for the whole route list', async ()
   // Stage the removal of the only saved route, so Save commits an empty list.
   handle.elements.find((el) => el.component?.name === 'ModelRow').props.onToggle()
   renderPass(state, props, handle)
-  await frameOf(handle.elements).save.props.onClick()
+  await frameOf(handle.elements).save()
 
   assert.equal(writes.length, 1)
   // Staged locally and committed as one write, fenced by the revision the drafts
@@ -514,19 +544,19 @@ test('a refused write is treated as a failure, not as a silent success', async (
   await renderSettled(state, props, handle)
   handle.elements.find((el) => el.component?.name === 'ModelRow').props.onToggle()
   renderPass(state, props, handle)
-  await frameOf(handle.elements).save.props.onClick()
+  await frameOf(handle.elements).save()
   renderPass(state, props, handle)
 
   assert.equal(writes.length, 1)
   assert.equal(writes[0].expectedRevision, 3)
-  // A refused write must surface as a failure notice; a silent success would
-  // leave the user thinking the list was saved. The draft stays dirty so a
-  // retry is one click away.
+  // A refused write must surface as a failure; a silent success would leave the
+  // user thinking the list was saved. The draft stays dirty so a retry is one
+  // click away, and the official form renders the failure label it is given.
   const settled = frameOf(handle.elements)
-  assert.equal(settled.failed, true)
-  assert.equal(settled.dirty, true)
-  assert.equal(settled.save.children[0], t('save'))
-  assert.equal(settled.actions.children.find((child) => child?.props?.className === 'rs-failure').children[0], t('saveFailed'))
+  assert.equal(settled.state.failed, true)
+  assert.equal(settled.state.dirty, true)
+  assert.equal(settled.state.saving, false)
+  assert.equal(settled.labels.saveFailed, t('saveFailed'))
 })
 
 test('a staged change marks the form dirty and an accepted save clears it', async () => {
@@ -552,20 +582,20 @@ test('a staged change marks the form dirty and an accepted save clears it', asyn
   const props = { view: 'page', form, t }
   const frame = () => frameOf(handle.elements)
   await renderSettled(state, props, handle)
-  assert.equal(frame().dirty, false)
+  assert.equal(frame().state.dirty, false)
 
   // Unchecking the route stages a draft and marks the entry dirty; nothing
   // reaches the Host until the form's own Save is used.
   const row = handle.elements.find((el) => el.component?.name === 'ModelRow')
   row.props.onToggle()
   renderPass(state, props, handle)
-  assert.equal(frame().dirty, true)
+  assert.equal(frame().state.dirty, true)
   assert.equal(writes.length, 0, 'staging a draft must not write')
 
-  await frame().save.props.onClick()
+  await frame().save()
   renderPass(state, props, handle)
-  assert.equal(frame().dirty, false)
-  assert.equal(frame().failed, false)
+  assert.equal(frame().state.dirty, false)
+  assert.equal(frame().state.failed, false)
   assert.deepEqual(writes, [{ ops: [{ op: 'set', path: ['models'], value: [] }], expectedRevision: 11 }])
 })
 
@@ -586,45 +616,45 @@ test('a read-only form still renders but can never write', async () => {
   const t = kitFor(state, NS)
   render(state, { view: 'page', form, t })
   const frame = frameOf(elements)
-  assert.equal(frame.readOnly, true)
-  assert.equal(frame.actions.children
-    .find((child) => child?.props?.className === 'rs-readonly').children[0], t('readOnly'))
-  assert.equal(frame.save.props.disabled, true)
-  await frame.save.props.onClick()
+  assert.equal(frame.state.writable, false)
+  assert.equal(frame.labels.readOnly, t('readOnly'))
+  // The official form disables its save control from `state`; the card must
+  // still refuse a direct call (the button is not the only caller).
+  await frame.save()
   assert.equal(writes.length, 0, 'a read-only form must not attempt a write')
 })
 
-test('the catalog accessor resolves the remote session namespace service', () => {
-  const face = { modelCatalog: async () => ({ ok: true, value: { groups: [] } }) }
+test('the catalog accessor resolves the remote models namespace service', () => {
+  const face = { catalog: async () => ({ ok: true, value: { groups: [] } }) }
   const { require } = makeRequire()
   const plugin = definition.factory(require)
   const { ctx, state } = makeCtx({ viaNamespace: face })
   plugin.apply(ctx)
 
   const { element } = render(state, { view: 'summary', t: kitFor(state, NS) })
-  assert.equal(element.props.sessionFace(), face)
+  assert.equal(element.props.catalogFace(), face)
 })
 
 test('the catalog accessor falls back to the remote parent service', () => {
-  const face = { modelCatalog: async () => ({ ok: true, value: { groups: [] } }) }
+  const face = { catalog: async () => ({ ok: true, value: { groups: [] } }) }
   const { require } = makeRequire()
   const plugin = definition.factory(require)
-  const { ctx, state } = makeCtx({ viaRemoteParent: { session: face } })
+  const { ctx, state } = makeCtx({ viaRemoteParent: { models: face } })
   plugin.apply(ctx)
 
   const { element } = render(state, { view: 'summary', t: kitFor(state, NS) })
-  assert.equal(element.props.sessionFace(), face)
+  assert.equal(element.props.catalogFace(), face)
 })
 
 test('the catalog accessor can read the namespace as a container property', () => {
-  const face = { modelCatalog: async () => ({ ok: true, value: { groups: [] } }) }
+  const face = { catalog: async () => ({ ok: true, value: { groups: [] } }) }
   const { require } = makeRequire()
   const plugin = definition.factory(require)
   const { ctx, state } = makeCtx({ withoutGet: true, propertyParent: face })
   plugin.apply(ctx)
 
   const { element } = render(state, { view: 'summary', t: kitFor(state, NS) })
-  assert.equal(element.props.sessionFace(), face)
+  assert.equal(element.props.catalogFace(), face)
 })
 
 test('the catalog accessor stays undefined while the namespace is unmounted', () => {
@@ -634,7 +664,7 @@ test('the catalog accessor stays undefined while the namespace is unmounted', ()
   plugin.apply(ctx)
 
   const { element } = render(state, { view: 'summary', t: kitFor(state, NS) })
-  assert.equal(element.props.sessionFace(), undefined)
+  assert.equal(element.props.catalogFace(), undefined)
 })
 
 test('apply injects its stylesheet once and tolerates a document-less host', () => {
@@ -677,23 +707,24 @@ test('apply stays inert when the required client services are absent', () => {
   assert.deepEqual(state.registered, [])
 })
 
-test('the entry draws no host-owned chrome and the deleted seats stay deleted', () => {
+test('the entry uses the official form frame and leaves host-owned surfaces alone', () => {
   // Gone with 0.2.0-rc.2: the catch-all seat, the scope binding, and the
-  // hand-rolled card frame. Each of these would be a silent reimplementation of
+  // hand-rolled card chrome. Each of these would be a silent reimplementation of
   // what the official surfaces already do, so they are asserted absent.
   assert.doesNotMatch(source, /settings\.plugin\.item/)
   assert.doesNotMatch(source, /settingsScope/)
   assert.doesNotMatch(source, /locale\.bind/)
   assert.doesNotMatch(source, /rs-footer|rs-save|rs-discard|rs-chevron|rs-head\b|rs-pending|rs-failed/)
-  // 0.2.2 removed the shared settings primitive altogether: requiring it would
-  // fail in the browser, so the entry must not name it as a module, and it must
-  // not render it (the file header still cites it as history).
-  assert.doesNotMatch(source, /require\('@deepseek-ai\/dsh-client-ui-primitives'\)/)
-  assert.doesNotMatch(source, /e\(SettingsForm/)
-  // What it draws instead is its own body plus the save control, inside the
-  // page whose header and crumb stay the plugins page's.
-  assert.match(source, /className: 'rs-form'/)
-  assert.match(source, /className: 'rs-actions'/)
+  // 0.2.3 restored the shared settings form as a dynamic client package. The
+  // frame, its notices, and its save control are the primitive's job; the entry
+  // must mount it and must not re-draw those pieces.
+  assert.match(source, /require\('@deepseek-ai\/dsh-client-ui-primitives\/client'\)/)
+  assert.match(source, /e\(SettingsForm, \{/)
+  assert.doesNotMatch(source, /className: 'rs-form'/)
+  assert.doesNotMatch(source, /className: 'rs-actions'/)
+  assert.doesNotMatch(source, /className: 'rs-primary'/)
+  assert.doesNotMatch(source, /className: 'rs-secondary'/)
+  assert.doesNotMatch(source, /className: 'rs-failure'/)
   // The removed icon must not be resurrected; 0.2.0-rc.2 renamed it.
   assert.doesNotMatch(source, /IconChevronDownOutline14/)
   // This half never hides chat rows from the page. Host 0.2.0-rc.2 renders no
