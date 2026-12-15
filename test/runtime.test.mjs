@@ -217,6 +217,14 @@ function textEnd(text, index = 0) {
   return { type: 'block-end', index, block: { type: 'text', text } }
 }
 
+function toolFrames(id, index = 0) {
+  return [
+    { type: 'block-start', index, blockType: 'tool-call' },
+    { type: 'tool-call-delta', index, id, name: 'read_file', argumentsDelta: '{}' },
+    { type: 'block-end', index, block: { type: 'tool-call', id, name: 'read_file', arguments: '{}' } },
+  ]
+}
+
 function finish(kind = 'stop') {
   return { type: 'finish', reason: { kind } }
 }
@@ -1829,6 +1837,46 @@ test('untagged tool-step prose is hidden and reports missing instead of inferrin
   assert.equal((relay.content[0].text.match(/<summary/g) ?? []).length, templateTags)
 })
 
+test('consecutive tool-only steps add no messages and keep the route warm', async () => {
+  const route = { provider: 'cotton-codex', model: 'gpt-5.6-luna' }
+  const harness = makeHarness({ models: [route] })
+  const agent = makeAgent(harness)
+  const stream = harness.listeners.get('llm/stream')
+  const steps = [
+    toolFrames('a'),
+    [...toolFrames('b'), ...toolFrames('c', 1)],
+    [
+      { type: 'block-start', index: 0, blockType: 'reasoning' },
+      { type: 'block-end', index: 0, block: { type: 'reasoning', text: '' } },
+      textStart(1), textDelta('  ', 1), textEnd('  ', 1), ...toolFrames('d', 2),
+    ],
+  ]
+  for (const [i, frames] of steps.entries()) {
+    const step = i + 1
+    await admitRoute(harness, agent, { ...route, turn: 1, step })
+    const chunks = [...frames, finish('tool-calls')]
+    const output = await collectStream(stream(mainStreamOptions(agent), () => streamOf(chunks)))
+    const calls = frames.filter((c) => c.type === 'block-end' && c.block.type === 'tool-call').map((c) => c.block)
+    assert.deepEqual(output, chunks.filter((c) => c.type !== 'text-delta' && c.blockType !== 'text' && c.block?.type !== 'text'))
+    appendAssistant(agent, 1, step, calls)
+    for (const { id } of calls) {
+      harness.listeners.get('tools/result')({ agent, callId: id }, { concludesTurn: step === steps.length })
+      appendToolResult(agent, 1, step, id)
+    }
+    harness.emitSessionEvent(agent.session, { type: 'step/end', data: { turn: 1, step } })
+    await flushMicrotasks()
+  }
+  const pluginMessages = agent.session.deriveMessages().filter(m => m.source?.kind === 'reasoning-summary')
+  assert.equal(pluginMessages.filter(isProtocolMessage).length, 1)
+  assert.deepEqual(harness.injected, [])
+  assert.deepEqual(harness.steered, [])
+  assert.deepEqual(pluginMessages.filter(m => !isProtocolMessage(m)), [])
+
+  await admitRoute(harness, agent, { ...route, turn: 2, step: 1 })
+  await completeConcludedToolStep(harness, agent, { turn: 2, step: 1, summary: 'new plan', callId: 'e' })
+  assert.deepEqual(relayMessages(agent.session).map(m => m.content[0].text), ['[Action summary]\nnew plan'])
+})
+
 test('partial and missing tool summaries retain only compact degraded-status headers', async () => {
   const harness = makeHarness({
     models: [{ provider: 'cotton-codex', model: 'gpt-5.6-luna' }],
@@ -1848,7 +1896,7 @@ test('partial and missing tool summaries retain only compact degraded-status hea
     {
       step: 2,
       callId: 'missing-summary',
-      text: '',
+      reasoning: 'choose a file',
       expected: `[Action summary: missing]\n${MISSING_TEXT}`,
     },
   ]
@@ -1856,10 +1904,11 @@ test('partial and missing tool summaries retain only compact degraded-status hea
   for (const entry of cases) {
     await preStep({ agent, turn: 12, step: entry.step }, async () => ({ kind: 'enter', messages: [] }))
     const chunks = [
-      ...(entry.text === '' ? [] : [textStart(0), textDelta(entry.text, 0), textEnd(entry.text, 0)]),
-      { type: 'block-start', index: 1, blockType: 'tool-call' },
-      { type: 'tool-call-delta', index: 1, id: entry.callId, name: 'read_file', argumentsDelta: '{}' },
-      { type: 'block-end', index: 1, block: { type: 'tool-call', id: entry.callId, name: 'read_file', arguments: '{}' } },
+      ...(entry.reasoning ? [
+        { type: 'block-start', index: 0, blockType: 'reasoning' },
+        { type: 'block-end', index: 0, block: { type: 'reasoning', text: entry.reasoning } },
+      ] : [textStart(), textDelta(entry.text), textEnd(entry.text)]),
+      ...toolFrames(entry.callId, 1),
       finish(),
     ]
     const output = await collectStream(stream(mainStreamOptions(agent), () => streamOf(chunks)))
@@ -2215,10 +2264,14 @@ test('two complete summaries without a tool call release the step and inject the
     finish(),
   ]
   const output = []
-  for await (const chunk of stream(mainStreamOptions(agent), () => streamOf(chunks))) output.push(chunk)
-
-  // A released step keeps its passthrough order; text is flushed early rather
-  // than withheld until finish, so the user can see the spin and interrupt.
+  async function* source() {
+    yield* chunks.slice(0, -1)
+    // An early release lets the user interrupt, but is not a verdict yet.
+    assert.deepEqual(output, chunks.slice(0, -1))
+    assert.deepEqual(harness.injected, [])
+    yield chunks.at(-1)
+  }
+  for await (const chunk of stream(mainStreamOptions(agent), source)) output.push(chunk)
   assert.deepEqual(output, chunks)
   // The plugin's own notice is queued for the next step — never one of the
   // model's unexecuted summaries.
@@ -2345,6 +2398,38 @@ test('a failed recovery tool step keeps spin suppression active', async () => {
   })
   const active = await admitRoute(harness, agent, { ...route, turn: 2, step: 1 })
   assert.equal(active.prompt, '')
+})
+
+test('a tool arriving after repeated summaries prevents a false notice and suppression', async () => {
+  const route = { provider: 'cotton-codex', model: 'gpt-5.6-luna' }
+  const harness = makeHarness({ models: [route] })
+  const agent = makeAgent(harness)
+  const stream = harness.listeners.get('llm/stream')
+  await admitRoute(harness, agent, { ...route, turn: 1, step: 1 })
+  const text = '<summary>first</summary><summary>second</summary>'
+  const chunks = [textStart(), textDelta(text), textEnd(text), ...toolFrames('late', 1), finish('tool-calls')]
+  const output = await collectStream(stream(mainStreamOptions(agent), () => streamOf(chunks)))
+  assert.deepEqual(output.filter(c => c.index === 1), toolFrames('late', 1))
+  emitRuntimeToolLifecycle(harness, agent, { turn: 1, step: 1, callId: 'late' })
+  await flushMicrotasks()
+  assert.deepEqual(harness.injected, [])
+  await admitRoute(harness, agent, { ...route, turn: 1, step: 2 })
+  await completeConcludedToolStep(harness, agent, { turn: 1, step: 2, summary: 'next action', callId: 'next' })
+  assert.deepEqual(relayMessages(agent.session).map(m => m.content[0].text), ['[Action summary]\nnext action'])
+})
+
+test('failed and aborted attempts do not leave a premature spin notice', async () => {
+  for (const kind of ['error', 'aborted']) {
+    const route = { provider: 'cotton-codex', model: 'gpt-5.6-luna' }
+    const harness = makeHarness({ models: [route] })
+    const agent = makeAgent(harness)
+    await admitRoute(harness, agent, { ...route, turn: 1, step: 1 })
+    const text = '<summary>first</summary><summary>second</summary>'
+    const chunks = [textStart(), textDelta(text), textEnd(text), finish(kind)]
+    const stream = harness.listeners.get('llm/stream')
+    assert.deepEqual(await collectStream(stream(mainStreamOptions(agent), () => streamOf(chunks))), chunks)
+    assert.deepEqual(harness.injected, [])
+  }
 })
 
 test('summaries beside a real tool call do not trigger the spin release', async () => {
