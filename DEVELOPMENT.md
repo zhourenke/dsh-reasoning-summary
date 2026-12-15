@@ -20,6 +20,7 @@
 | `test/runtime.test.mjs` | 宿主事件链：模拟 ctx 走完整 step 生命周期 |
 | `test/client.test.mjs` | 在模拟客户端中执行 `lib/client.js` |
 | `tools/inspect-session.mjs` | 开发期工具，**不随包发布**（不在 `files` 里）：直读某个 Session 的持久日志，回答"插件在这个 Session 里到底做了什么" |
+| `tools/check-pause.mjs` | 用已安装的 `dsh-pause` 在隔离 profile 中检查工具步骤之间的暂停和放行 |
 | `cordis.patch.yml` | profile 层插入声明 |
 | `tsconfig.json` | 宿主半边配置（Node，无 DOM） |
 | `tsconfig.client.json` | 浏览器半边配置（DOM，无 Node 类型） |
@@ -310,6 +311,27 @@ node C:\Users\ParkGarden\DSH_Workspace\CreatePlugin\_rc2\reasoning-summary\e2e.m
 **踩过的坑**：`ProbeAdapter.script` 里放的是"返回 chunk 数组的函数"，忘了调用就会在 `for (const chunk of next)` 抛 `next is not iterable`——这个错误看起来像宿主/插件坏了，实际是探针自己。会话标题也会走 `llm/stream` 且带 `purpose`，必须单独应答；`sessionId` 每次都要换。
 
 **它与线上宿主的关系**：这里的绿灯只证明"插件在 0.3.0-rc.2 上行为正确"，不证明 3080 已经加载；线上 profile 挂的是同一个工作区目录（连接点），只有 owner 手动重启后才会读到新的 `lib/` 与 `package.json`。重启前先确认 `dsh --version` 是 `0.3.0-rc.2` 或同 minor 的更高版本——收窄后的单臂 peer 会把上一代判为不兼容并**静默跳过**。
+
+### 与 `dsh-pause` 联用时的暂停点
+
+在 DSH `0.3.0-rc.2`、`dsh-pause 0.1.10` 和本插件 `0.3.0-rc.2.1` 的隔离实例中，勾选和未勾选推理摘要的会话都在每个工具步骤结束后等待放行。旧版 `0.2.2-rc.5` 上曾报告连续越过暂停点，本次没有复现，旧版原因未确认。
+
+`dsh-pause` 在 `agent/pre-step` 中检查已领取的消息。当前版本把 `source.kind` 为 `user` 或 `runtime-context` 的消息视作用户要求继续。本插件的消息来源是 `reasoning-summary`。即使摘要与用户插话都采用 `user` 角色，也要保留各自的来源。推理摘要的处理器必须等待 `next()` 返回，并保留放行时追加的消息。
+
+在插件仓库中运行以下命令。需要 Node 版 DSH，`DSH_INSTALL_DIR` 指向 CLI 包目录，`DSH_PROFILE_DIR` 指向已安装 `dsh-pause` 的 profile 目录。
+
+```sh
+pnpm run build
+node tools/check-pause.mjs
+```
+
+脚本把两个插件的构建产物复制到临时 profile，用随机回环端口启动真实 Agent Loop。模型按脚本回答，测试在进程内调用暂停插件注册的 `setEnabled`、`status` 和 `release` 处理器。等待期间同时检查工具结果已提交且下一次模型请求尚未发出。放行后核对摘要、工具结果和插话是否一并进入请求。
+
+- 开启暂停时，完整摘要、摘要缺失、摘要不完整和纯工具步骤都应停住。关闭暂停时应连续执行。
+- 在工具执行期间开启暂停，应从该工具返回后开始等待。在暂停期间关闭开关，应立即放行。
+- 在工具执行期间发送插话，紧接着的请求应直接携带该消息，后续工具步骤仍应暂停。
+
+这个测试不操作浏览器，也不加载日常 profile 的其他第三方插件。若界面上仍有连续越过暂停点的情况，先区分「暂停开」与「已暂停」，再核对当时是否有插话或排队的用户消息。
 
 ## 测试要点
 
