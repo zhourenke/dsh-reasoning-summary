@@ -16,16 +16,16 @@
 | `lib/types/client.d.ts` | 浏览器类型声明，**必须提交** |
 | `icon.svg` | 插件行图标，`package.json` 的 `icon` 指向它，**必须提交** |
 | `locale/zh.json`、`locale/en.json` | 插件行的显示名称与描述（`meta.title` / `meta.description`），**必须提交** |
-| `test/core.test.mjs` | 纯函数与解析器（14 项）：`inspectSummary`、`normalizeTextBlocks`、`routeKey`、摘要素、`Config` 的 volatile 声明、行 id 在三处拼写的漂移守卫，以及 peerDependencies 与 README 兼容声明双向一致性守卫 |
-| `test/runtime.test.mjs` | 宿主事件链（63 项）：模拟 ctx 走完整 step 生命周期 |
-| `test/client.test.mjs` | 浏览器半边（21 项）：**真正执行** `lib/client.js` |
+| `test/core.test.mjs` | 解析器、路由键、配置声明、插件标识和 README 兼容声明 |
+| `test/runtime.test.mjs` | 宿主事件链：模拟 ctx 走完整 step 生命周期 |
+| `test/client.test.mjs` | 在模拟客户端中执行 `lib/client.js` |
 | `tools/inspect-session.mjs` | 开发期工具，**不随包发布**（不在 `files` 里）：直读某个 Session 的持久日志，回答"插件在这个 Session 里到底做了什么" |
 | `cordis.patch.yml` | profile 层插入声明 |
 | `tsconfig.json` | 宿主半边配置（Node，无 DOM） |
 | `tsconfig.client.json` | 浏览器半边配置（DOM，无 Node 类型） |
 | `pnpm-workspace.yaml` | pnpm 自管的 `minimumReleaseAgeExclude` 允许清单，**一并提交**，不要手改（「供应链策略」） |
 
-上表三个测试文件的项数用**逐文件**命令重新产出，例如 `node --test test/core.test.mjs`；三者之和当前为 **98**（14 + 63 + 21），同时也写在 `pnpm test` 输出的 `tests N` 行里。改过测试后请用这两条命令更新数字，不要手改——过期计数比没有计数更糟，它会被当成核对过的结论引用。
+以 `pnpm test` 的 `tests` 和 `pass` 为准。单独核对一组用例时，先构建，再运行对应文件，例如 `node --test test/runtime.test.mjs`。
 
 ## 本地开发与构建
 
@@ -121,9 +121,9 @@ New-Item -ItemType Junction -Path "$prof\node_modules\@zhourenke\dsh-reasoning-s
 
 消息对象缓存在 `state.continuationMessage` 上（同一 turn 内复用同一条），`relayAttempts >= 2` 是 relay 自己的上限——两者都是"失败不重试到天荒地老"的同一类护栏。
 
-### 5. 文案常量集中在宿主半边，README 是第二落点
+### 5. 面向模型的文案与用户说明分开维护
 
-`PROMPT`、`MISSING_TEXT`、`PARTIAL_TEXT`、`REASONING_CONTINUATION_TEXT` 都定义在 `src/index.ts`，其中 `MISSING_TEXT` 与 `PARTIAL_TEXT` 被导出，供测试**按同一个字符串**断言（测试不重复写一遍文案，否则改文案就会静默失去覆盖）。README 的「插件要求模型做什么」一节里也抄了一份 `MISSING_TEXT` 与 `PARTIAL_TEXT` 的全文——那是**第二落点，不会自动同步**，见下面「面向模型的文案」。
+模型实际收到的文案集中在 `src/index.ts`。`MISSING_TEXT` 和 `PARTIAL_TEXT` 导出给测试使用。README 只说明用户能看到的标题、触发条件及影响，不复制指令正文。
 
 ### 6. 不依赖 `isAgentLoopRequest()`
 
@@ -131,7 +131,7 @@ New-Item -ItemType Junction -Path "$prof\node_modules\@zhourenke\dsh-reasoning-s
 
 ### 7. 标签配对取最近邻，且首个完整配对权威
 
-`inspectSummary` 在**同一个文本块内**找最近邻的开/闭标签配对：前面的孤立开标签不会抢走后续的完整配对（模型常见的手误），而一旦出现完整配对该步骤的记录就定了。标签只在 text 通道里找——reasoning/thinking 内容一律不计为可用文本，摘要在插件看来是"缺失"。这条规则的落点是 README 的「插件要求模型做什么」：模型必须在可见文本里输出字面标签。
+`inspectSummary` 在同一个可见文本块内找最近邻的开闭标签。前面的孤立开标签不会抢走后续的完整配对。正常提取时以首个完整配对为准，不从 reasoning/thinking 块提取摘要。
 
 ### 8. 客户端半边有两条身份字面量，必须与宿主逐字一致
 
@@ -157,15 +157,13 @@ New-Item -ItemType Junction -Path "$prof\node_modules\@zhourenke\dsh-reasoning-s
 
 宿主 `routeKey(provider, model)` 与客户端 `keyOf({ provider, model })` 都用 `\u0000` 拼接：`provider` 与 `model` 都可能含 `/`、`-` 这类字符，用可打印分隔符会出现"两个不同的路由拼出同一个键"。两份实现必须保持一致，否则卡片勾选的路由与宿主匹配的路由会错位。
 
-### 13. 输出被缓冲成"伪非流式"，这是换稳定性与准确性付出的代价
+### 13. 提前显示原文不等于已确认空转
 
-`llm/stream` 的每个 chunk 都先进 `state.deferred`，直到步骤结束才由 `finishState` 一次性 `yield` 出去。缓冲换来两件做不到就要出错的事：**标签配对要在整段文本上做最近邻判断**（边流边判会在标签跨 chunk 时误判），以及**界面流的过滤必须在判定完成之后**（否则漏写标签的模型会把内部进度直接喷到界面上）。代价是被选中路由的回复不再逐字流式，用户感知为"伪非流式"——README 因此把它写在开头，作为安装前的衡量项。
+`transformStream` 缓冲普通文本和工具帧，等 `finishState` 确认是否调用工具，再决定保留最终答复还是提取摘要、隐藏工具步骤的正文。标签可能跨 chunk，不能按单个 delta 过滤。`flushCompletedReasoningPrefix` 只提前放行缓冲区开头连续、首尾 index 匹配的完整 reasoning 块，不能越过文本、工具帧或 usage 重排输出。
 
-**不要为了"恢复流式输出"把缓冲拆掉**：先确认上面两个前提能同时满足，再谈改动。
+在首个工具调用前看到 `SPIN_RELEASE_SUMMARIES` 个完整摘要时，置 `spinReleased`，立即显示原文并让后续帧直通，方便用户中断。**此时不能注入提醒，也不能置 `finalized`**：工具帧可能还在后面。继续记录 `sawToolCall`，已放行的计划不作为 relay 转发。
 
-**2026-09 追加：缓冲不再"永远等到 finish"。** 实测某个 Codex 系 Provider 组合会把工具调用写成 claude-code 文本语法（`to=... (commentary) json {}`），DSH 不执行，模型于是在同一次输出里反复"思考→写摘要→重写坏调用→再思考"，直到输出预算耗尽（单步 output 可达 1.4–2 万 token、耗时 4–7 分钟，Provider 侧没有第二次请求）。这类自旋步会在同一输出内产生多个完整 `<summary>` 标签却零工具调用。插件据此判定疑似空转（`SPIN_RELEASE_SUMMARIES = 2`，最近邻配对计数）：立即放行本步已缓冲文本（用户可实时看到错误并中断止损），把本轮标记 finalized（避免 finish 再次走 relay/continuation 路径），向后续上下文注入插件自己的提示（`[No tool call received]`，**不是**模型的未执行摘要），并在 Session 运行时状态中置位自旋抑制。抑制期间后续已勾选步骤强制透明预热；只有没有再次触发自旋且完整成功的工具步骤到达 `step/end` 后才清除，下一步恢复提示。回滚快照会在该工具步骤后续报错时恢复抑制状态。放行只发生在 `sawToolCall === false` 的步骤，带真实工具调用的步骤完全不受影响；TTL 兜底留作后续，视效果再定。
-
-`transformStream` 必须保持 Provider 的原始顺序，但不必把完整 reasoning block 留到 `finish`：`flushCompletedReasoningPrefix` 只会释放 `state.deferred` 开头连续、且 `block-start`/`block-end` index 相同的完整 reasoning block。这样 reasoning-merge 可实时收到合法的 start → delta → end 序列。普通文本、工具帧或 usage 一旦位于前缀，就仍是屏障并继续缓冲到摘要判定，因为它们可能需要被工具步骤过滤；让后续 reasoning 越过屏障会重排流。正常 finish 统一处理剩余缓冲区；自旋达到两个完整摘要时仍立即 flush 并切换直通，error/aborted finish 仍先对剩余缓冲区执行工具文本隐藏再保留非文本顺序。
+仅当该次响应结束时仍无工具调用、未失败且未中止，才发送 `[No tool call received]` 并置 `spinSuppressed`。此后透明预热，直到一次完整工具步骤在 `step/end` 提交；若该步骤随后报错，回滚快照恢复原状态。
 
 ### 14. 自旋判据只用插件自己的契约，不抓模型的外部特征
 
@@ -173,11 +171,13 @@ New-Item -ItemType Junction -Path "$prof\node_modules\@zhourenke\dsh-reasoning-s
 
 最终判据是"同一次输出里出现两个完整、互不包含的 `<summary>` 标签，且没有任何工具调用"（`countCompleteSummaryPairs` + `SPIN_RELEASE_SUMMARIES`）：`<summary>` 是插件自己要求模型产出的协议信号，模型是谁、坏调用写成什么形式都不影响判据成立，契约在判据就在。**新增任何"识别异常"的判断时，先找插件自身契约里有没有语义等价的信号，没有再看宿主稳定 API 与事件，最后才考虑外部特征**；采用外部特征时必须写明它是针对哪个模型的临时判据。
 
-### 15. `missing` 大多来自机械执行步；用户中断不会丢掉注入的提示
+### 15. 纯工具步骤不生成缺失提醒
 
-某个 Codex 系 Provider 上的实测（8 个 turn、364 个工具步）：`[Action summary: missing]` 共 110 步（30%），其中 73 步是"有 reasoning 但没写可见摘要"（模型把计划留在思考里），37 步是**纯工具调用步**（`blocks` 只有 `tool-call`，连 reasoning 都没有，典型是连续 `edit` 的机械执行）；纯工具调用步 100% 记为 missing，单个 64 步的 turn 里 missing 占 23 步（36%）。这类步没有新的目标或思路，要求它输出摘要没有信息价值，**因此不增加"连续 missing 升级提醒"之类的机制**；观察指标是 missing 占比与纯工具调用步占比，等模型或 Provider 变化后再复核。
+在 `finishState` 中用**过滤前**的文本和 `sawReasoning` 判断。工具步骤既无非空白正文也无实质推理时，保留工具调用与结果，不建 `finalRelay`，也不请求续写。并行调用和结束当前轮的调用遵循同一规则，完整执行仍可更新预热时间。不要改用持久化的 `assistant/message` 做这个判断：正常摘要提取后，消息也可能只剩工具块。
 
-**用户中断的语义与类型注释给人的印象相反。** `inject()` 的实现是 `send(input, "next-step", false)`（进 `next-step` 队列、不唤醒 driver），`cancel(cause, options)` 只在 `!options.keepInbox` 时才 `inbox.clear()`——**丢弃是不传选项时的默认值**，而用户中断路径显式传 `keepInbox: true`（出处：`@deepseek-ai/dsh-agent-loop`、`@deepseek-ai/dsh-api-session-controller`，见 guide/contracts-with-host.md「inject 的队列在中断后仍活着」）。因此空转放行注入的 `[No tool call received]` 在用户中断后**仍留在队列里**，用户的下一条消息会唤醒模型并在同一个 pre-step 把它送进上下文（紧跟那条消息）——用户只需随口说一句，不必自己复述细节。凡是准备写进 README 的"用户操作后果"，都必须有实测或实现级调用点作证，不能只凭 `.d.ts` 里 `may` 的措辞推断。
+有实质推理或正文但缺少可用摘要时，仍按 `missing` 或 `partial` 处理。每个会话首次满足条件时的协议说明由 `agent/pre-step` 在收到模型输出前写入，不能算成纯工具步骤追加的提醒。
+
+区分中断时间：在重复摘要放行后、响应结束前中断，不产生空转提醒。已经通过 `agent.inject()` 排入 `next-step` 的消息则遵循宿主的队列保留规则，用户无需复述。
 
 ### 16. 0.2.0-rc.2 迁移：删掉与官方重复的实现，接上官方范式
 
@@ -314,24 +314,22 @@ node C:\Users\ParkGarden\DSH_Workspace\CreatePlugin\_rc2\reasoning-summary\e2e.m
 ## 测试要点
 
 - **`core.test.mjs`**：纯函数。`inspectSummary` 的 complete/partial/missing 三态、最近邻配对与孤立标签、`normalizeTextBlocks` 的 `forcedStatus` 分支、`routeKey` 的分隔符语义。
-- **`runtime.test.mjs`**：用模拟 ctx 调 `apply`，这是唯一能覆盖事件注册路径的办法。重点是**时序**——relay 必须等所有根工具调用的 durable `tool/result` 提交后才进 inbox；`session/event` 在 `Session.append` 的发布边界内触发，所以改写 inbox 要放进 `queueMicrotask`，否则会撞上 append 自身。另有跨路由可见性、A/B/C/D 序列、设置禁用与重新启用、已准入步骤中途切换后仍跑完、同 session 标题/异信号辅助流隔离、工具结果去重、失败步骤隐藏文本但不建 relay、`prepared-call` 防御性回退；另有三个用例覆盖疑似空转放行：两个完整摘要且零工具调用时放行并注入插件提示（断言注入文本不含模型自己的摘要）、带真实工具调用的步骤不触发、单个摘要不触发。
+- **`runtime.test.mjs`**：用模拟 ctx 调 `apply`。所有根工具调用的 `tool/result` 持久化后才可转发摘要；`session/event` 在 `Session.append` 的发布边界内触发，改写 inbox 必须放进 `queueMicrotask`，避免重入。纯工具步骤同时检查注入队列、续写队列和持久历史；再用正常摘要确认处理未被关闭。重复摘要的测试要分别断言提前显示、结束时才判定、晚到工具与失败或中止均不误报。
 - **`client.test.mjs`**：唯一**真正执行** `lib/client.js` 的测试。先注入 `window.__ModuleLoader__` 捕获注册定义，再用桩 `require` 调用工厂、用模拟 ctx 调 `apply`，最后真的挂载一次两种视图。文件头把实测到的宿主契约写进注释与桩里（`plugins.row.config` 按 `<包名>#<行 id>` 分派、owner props 是 `{ view, form? }`、`configForms.whileServed` 限定注册存活、`mutate(ops, revision)` 返回是否被接受、**page 视图 mount 官方 `SettingsForm`**，断言落在它的 `labels` / `state` / `onSave` / `onDiscard` 上）——**桩一旦与真实契约漂移，测试就从"发现缺陷"变成"掩盖缺陷"**（guide/verification-method.md「验证本身也会骗你」）。桩里的假 `locale` 服务**故意不提供 `bind`**，这样"自己 bind 一个翻译器"会立刻抛错而不是静默遮蔽座位组合出来的 `t`；`require` 桩**只接受 `react` 与 `@deepseek-ai/dsh-client-ui-primitives/client`**，任何"再 require 一个宿主任意包"的写法都会当场抛错。另有一条用例把"未就绪的表单不会每轮替换 draft"钉住：桩不建模调度，所以真实 React 的无限重渲染只能靠状态引用断言来防。
 - **跨插件契约**：用**真实的** `dsh-repeat-tool-reminder` 代码验证"注入的消息不会重置它的重复计数"（该守卫只注册两个 handler、不依赖其它服务，所以能用两行 `ctx.on` 装进同一进程），并配一条**反向对照**——同样大小的 pre-step 批次里换成 `source.kind === 'user'` 的消息时链确实会被清除。没有这条对照，主测试可能因为"清除分支从未执行"而通过。这也是 `@deepseek-ai/dsh-repeat-tool-reminder` 出现在 `devDependencies` 里的**唯一**原因：本包从不 import 它，只有测试加载它，请勿当成未使用的残留删除。
 - **检查器必须先验红**：断言里凡是出现"用正则/转义去匹配常量"的写法，都要先拿一个必然含元字符的样本确认它真的会失败。本项目就抓到过一条：`new RegExp(TEXT.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&'))` 的字符类提前闭合，实测一个字符都不转义，只因为常量里唯一的元字符是 `.`（不转义也能以通配符匹配自己）才一直通过。现在改用 `includes`。
 
-## 面向模型的文案（两处落点，互不同步）
+## 面向模型的文案
 
-下面五段文案决定模型看到什么，其中三段在 README 里有一份副本：
+| 常量 | 何时发送 |
+|---|---|
+| `PROMPT` | 每个会话首次选中且已预热的步骤，后续复用历史中的说明 |
+| `MISSING_TEXT` | 工具步骤有推理或正文却没有可用摘要时，附在 `[Action summary: missing]` 后 |
+| `PARTIAL_TEXT` | 摘要不完整时，附在 `[Action summary: partial]` 的记录中 |
+| `REASONING_CONTINUATION_TEXT` | 只有推理，没有工具调用或可见答复，且允许续写时 |
+| `SPIN_NOTICE_TEXT` | 重复摘要后确认本次回复没有工具调用时，发送 `[No tool call received]` |
 
-| 常量 | 定义处 | README 副本 | 谁读它 |
-|---|---|---|---|
-| `PROMPT` | `src/index.ts` | 无（README 只描述协议） | 每个 Session 首个 enabled、非 warmup 步骤的普通上下文消息；宿主随后将其写入正常 `user/message` 历史，后续步骤和 turn 不重复注入；插件重新激活时从 durable history 识别已有协议上下文 |
-| `MISSING_TEXT` | `src/index.ts`（导出） | 有，全文 | relay 的 `[Action summary: missing]` 附注 |
-| `PARTIAL_TEXT` | `src/index.ts`（导出） | 有，全文 | relay 的 `[Action summary: partial]` 附注 |
-| `REASONING_CONTINUATION_TEXT` | `src/index.ts` | 无 | reasoning-only continuation 的正文 |
-| `SPIN_NOTICE_TEXT` | `src/index.ts` | 有，全文 | 疑似空转放行后注入的 `[No tool call received]` 提示 |
-
-**改任何一段都必须回头核对 README**，反之亦然：副本不会自动同步，而它恰恰是使用者（和检索到 README 的 Agent）据以判断"模型该输出什么"的唯一依据。文案本身也有纪律：只说**要求与后果**，不描述内部实现，且改文案后必须重跑 `pnpm test`（测试按字符串断言）。
+更改提示或触发条件时，核对中英文 README 的对应说明并运行 `pnpm test`。
 
 ## 发布纪律
 

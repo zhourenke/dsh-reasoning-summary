@@ -32,24 +32,34 @@ In a project with a `README.md` at the root, start a new session with a selected
 
 > Use a tool to list the files in the project root. Wait for the list, then use a tool to read the project overview file. Tell me what the project does. Don’t modify any files.
 
-Listing the files is the warm-up step and produces no summary. After the file is read, expand **Context injection · reasoning-summary** in the chat. Look for an entry starting with `[Action summary]`, for example:
+Listing the files is the warm-up step. If the model writes a summary before reading the file, expand **Context injection · reasoning-summary** in the chat after the tool returns. For example:
 
 ```text
 [Action summary]
 Found README.md in the project root. I’ll read it to see what the project does.
 ```
 
-The model wrote this summary before reading the file. Check the tool result to see whether the read succeeded. The instructions under the same heading are a separate prompt sent to the model once per session.
+The summary describes a plan. Check the tool result to see whether the action succeeded. Instructions for writing summaries also appear under this heading once per session.
 
-**Why didn’t two tool calls produce a summary?** If the model lists the directory and reads the file in parallel, both calls count as one warm-up step. Wait for the listing, then ask the model to read the file. If there’s still no summary, check that you selected the session’s `provider/model`.
+## Common questions
 
-The first complete step with a tool call serves as a warm-up in a new session, after a DSH restart, or when you switch models or providers. The plugin also needs to warm up again after 30 minutes without a tool call. Text-only replies and interrupted steps don’t count.
+**Why are tools running without summaries?** First check that you selected the session’s `provider/model`. Then check how the model called the tools:
 
-**Why can’t I see progress updates?** Tool calls in the same step share one summary. The plugin hides other progress text from that step. Final answers without tool calls are unchanged but may not appear until the model finishes responding.
+- **Only the warm-up step ran.** In the example above, listing the directory and reading the file in parallel counts as one step. Wait for the listing, then ask the model to read the file.
+- **The model returned only tool calls.** If the model returns no reasoning or text, the plugin keeps the calls and results without adding a summary or a reminder. This can happen for several steps in a row.
 
-**What do `missing` and `partial` mean?** `[Action summary: missing]` means the model didn’t provide a usable summary. `[Action summary: partial]` means the summary was incomplete. If this happens often, check that the model supports text and tool calls in the same response.
+The first complete step with a tool call serves as a warm-up in a new session, after a DSH restart, when you switch models or providers, or after 30 minutes without a tool call. Text-only replies and interrupted steps don’t count.
 
-**What if the model keeps writing summaries without calling tools?** The plugin shows the original text and prompts the model with `[No tool call received]`. You can stop the response if it keeps repeating. Summary processing resumes after a normal tool step completes.
+**Why do I sometimes see progress updates?** Tool calls in the same step share one summary. The plugin normally hides other progress text. If the model writes repeated summaries before calling a tool, the plugin shows the original text right away so you can interrupt. That text stays visible even if a tool runs later in the response.
+
+Final answers without tool calls are unchanged but may not appear until the model finishes responding.
+
+**Do I need to respond to these messages?** They’re for the model. You don’t need to repeat them.
+
+- `[Action summary: missing]`: The model called a tool and returned reasoning or text, but no usable summary.
+- `[Action summary: partial]`: The summary was incomplete. If you see either message often, check that the model supports text and tool calls in the same response.
+- `[Continue after reasoning-only response]`: The model returned only reasoning. The plugin is asking it to answer or call a tool.
+- `[No tool call received]`: The model wrote repeated summaries in a single response and finished without calling a tool. If it keeps repeating itself, you can stop it. The plugin resumes processing summaries after a normal tool step completes.
 
 ## Disable or uninstall
 
