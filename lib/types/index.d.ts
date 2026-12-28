@@ -1,14 +1,9 @@
 /**
- * @zhourenke/dsh-reasoning-summary
- *
- * Phase-one action-summary relay for DeepSeek Harness. The host half owns the
- * durable model selection and intercepts the canonical LLM stream. The
- * canonical summaries are durable relay history: continuing relays enter the
- * next step, while tool-turn final relays remain visible in all later model
- * contexts so a model switch preserves the full action trail.
+ * Relay tool-step summaries only after the host has committed the assistant
+ * message and every root tool result. Retained summaries survive model changes.
  */
 import type { Context, Volatile } from '@deepseek-ai/cordis';
-import type { ContextFormed } from '@deepseek-ai/dsh-llm';
+import type { ContextFormed } from '@deepseek-ai/dsh-llm/types';
 import z from '@deepseek-ai/schemastery';
 export declare const name = "reasoning-summary";
 /**
@@ -19,7 +14,7 @@ export declare const name = "reasoning-summary";
  * in the optional `form` vocabulary, so the relay and notice forms below stay
  * type-checked against their required fields.
  */
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
     interface MessageSourceMap {
         'reasoning-summary': {
             kind: 'reasoning-summary';

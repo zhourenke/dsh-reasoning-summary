@@ -24,7 +24,9 @@ Open **Plugins → Installed → Reasoning Summary**. Look for **Running** under
 
 If several providers offer the same model, check the `provider/model` line below its name and select each one separately. Your selection only affects new summaries. An unselected model can still see earlier summaries in the session, even if you switch providers.
 
-If the model catalog fails to load, click **Retry**. Your selections are kept. Models no longer in the catalog appear under **Saved but currently unavailable** until you uncheck them and save.
+If some models fail to load, click **Retry**. Your selections are kept. Models no longer in the catalog appear under **Saved but currently unavailable** until you uncheck them and save.
+
+If another window changed the settings, click **Reload settings** and select your models again before saving. This avoids overwriting the other window’s changes.
 
 ## Check action summaries
 
@@ -73,6 +75,6 @@ Disabling or uninstalling the plugin leaves existing instructions and summaries 
 
 ## DSH compatibility
 
-Tested with v0.3.0-rc.2 (December 2026).
+Tested with v0.4.0-rc.1 (December 2026).
 
 [MIT License](https://github.com/zhourenke/dsh-reasoning-summary/blob/main/LICENSE)

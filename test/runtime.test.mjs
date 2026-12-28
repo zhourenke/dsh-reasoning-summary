@@ -61,6 +61,10 @@ function makeHarness(config) {
     on: (name, listener) => { listeners.set(name, listener); return () => {} },
   }
   apply(ctx, { models: modelsBox })
+  const preStep = listeners.get('agent/pre-step')
+  listeners.set('agent/pre-step', (payload, next) => preStep({
+    modelSelection: { ...payload.agent.options }, ...payload,
+  }, next))
 
   function createTestSession(id, existingRaw = createRawSession(id)) {
     const raw = existingRaw
@@ -99,39 +103,14 @@ function makeHarness(config) {
   }
 
   function primeRoute(agent, route) {
-    const previous = { provider: agent.options.provider, model: agent.options.model }
-    agent.options.provider = route.provider
-    agent.options.model = route.model
     const turn = 100000 + (++syntheticWarmupId)
     const step = 1
-    const callId = `synthetic-warmup-${syntheticWarmupId}`
-    const preStep = listeners.get('agent/pre-step')
-    const admitted = preStep({ agent, turn, step }, async () => ({ kind: 'enter', messages: [] }))
-    Promise.resolve(admitted).catch(() => {})
-    const now = Date.now()
-    emitSessionEvent(agent.session, { type: 'step/start', time: now, data: { turn, step } })
-    emitSessionEvent(agent.session, {
-      type: 'assistant/message',
-      time: now,
-      data: {
-        turn,
-        step,
-        message: { content: [{ type: 'tool-call', id: callId }] },
-      },
-    })
-    emitSessionEvent(agent.session, {
-      type: 'tool/call',
-      time: now,
-      data: { turn, step, callId },
-    })
-    emitSessionEvent(agent.session, {
-      type: 'tool/result',
-      time: now,
-      data: { turn, step, message: { source: { callId } } },
-    })
-    emitSessionEvent(agent.session, { type: 'step/end', time: now, data: { turn, step } })
-    agent.options.provider = previous.provider
-    agent.options.model = previous.model
+    const admitted = listeners.get('agent/pre-step')(
+      { agent, turn, step, modelSelection: route },
+      async () => ({ kind: 'enter', messages: [] }),
+    )
+    emitSessionEvent(agent.session, { type: 'step/start', time: Date.now(), data: { turn, step } })
+    emitRuntimeToolLifecycle({ emitSessionEvent }, agent, { turn, step, callId: `synthetic-warmup-${syntheticWarmupId}` })
     return admitted
   }
 
@@ -178,14 +157,6 @@ function makeAgent(harness, id = 'session-1', existingSession = undefined) {
       })
       inbox.push(message)
       harness.steered.push(message)
-    },
-    inbox: {
-      remove(messageId) {
-        const index = inbox.findIndex((message) => message.id === messageId)
-        if (index < 0) return false
-        inbox.splice(index, 1)
-        return true
-      },
     },
     takeInbox() {
       return inbox.splice(0)
@@ -328,23 +299,11 @@ function assertProtocolPrompt(prompt) {
   assert.notEqual(prompt, '', 'expected the protocol context message')
 }
 
-async function assembleWithRoute(harness, agent, provider, model) {
-  const assemble = harness.listeners.get('system-prompt/assemble')
-  return assemble({}, { agent }, async () => ({
-    sections: [
-      { name: 'other-plugin:section', text: 'keep this section' },
-    ],
-    contexts: [],
-    tools: [],
-    variables: { provider, model },
-  }))
-}
-
 async function admitRoute(harness, agent, { provider, model, turn, step, messages = [], signal }) {
-  const assembly = await assembleWithRoute(harness, agent, provider, model)
   const preStep = harness.listeners.get('agent/pre-step')
   const decision = await preStep({
     agent,
+    modelSelection: { provider, model },
     turn,
     step,
     messages,
@@ -358,7 +317,7 @@ async function admitRoute(harness, agent, { provider, model, turn, step, message
       data: { turn, step },
     })
   }
-  return { assembly, decision, prompt: promptText(decision.messages) }
+  return { decision, prompt: promptText(decision.messages) }
 }
 
 function emitRuntimeToolLifecycle(harness, agent, { turn, step, callId, time = Date.now(), interrupted = false, error = false }) {
@@ -430,6 +389,87 @@ async function completeTransparentStep(harness, agent, { turn, step, chunks }) {
   await flushMicrotasks()
   return { chunks, output }
 }
+
+test('an offered but uncommitted protocol is offered again on the next admitted step', async () => {
+  const route = { provider: 'cotton-codex', model: 'gpt-5.6-luna' }
+  const h = makeHarness({ models: [route] })
+  const agent = makeAgent(h)
+  const pre = h.listeners.get('agent/pre-step')
+  const offer = await pre({ agent, turn: 1, step: 1 }, async () => ({ kind: 'enter', messages: [] }))
+  assertProtocolPrompt(promptText(offer.messages))
+  h.listeners.get('agent/error')({ agent, turn: 1, step: 1 })
+  assertProtocolPrompt((await admitRoute(h, agent, { ...route, turn: 2, step: 1 })).prompt)
+})
+
+test('switching away and back through plain answers does not resurrect old warm-up evidence', async () => {
+  const a = { provider: 'cotton-codex', model: 'gpt-5.6-luna' }
+  const h = makeHarness({ models: [a] })
+  const agent = makeAgent(h)
+  for (const [turn, model] of [[1, 'other'], [2, a.model]]) {
+    await admitRoute(h, agent, { ...a, model, turn, step: 1 })
+    appendAssistant(agent, turn, 1, [{ type: 'text', text: 'done' }])
+    agent.session.append('step/end', { turn, step: 1 })
+  }
+  assert.equal((await admitRoute(h, agent, { ...a, turn: 3, step: 1 })).prompt, '')
+  const step = { turn: 3, step: 1 }
+  emitRuntimeToolLifecycle(h, agent, { ...step, callId: 'warm' })
+  assertProtocolPrompt((await admitRoute(h, agent, { ...a, turn: 3, step: 2 })).prompt)
+})
+
+test('discarded successful attempts cannot leave notices or suppress the accepted retry', async () => {
+  const route = { provider: 'cotton-codex', model: 'gpt-5.6-luna' }
+  const h = makeHarness({ models: [route] })
+  const agent = makeAgent(h)
+  const pos = { turn: 1, step: 1 }
+  await admitRoute(h, agent, { ...route, ...pos })
+  const run = chunks => collectStream(h.listeners.get('llm/stream')(mainStreamOptions(agent), () => streamOf(chunks)))
+  for (const chunk of [textDelta('<summary>a</summary><summary>b</summary>'), { type: 'reasoning-delta', index: 0, text: 'plan' }]) {
+    await run([chunk, finish()])
+    h.emitSessionEvent(agent.session, { type: 'assistant/attempt', data: pos })
+    await flushMicrotasks()
+    assert.deepEqual(agent.takeInbox(), [])
+  }
+  await completeConcludedToolStep(h, agent, { ...pos, summary: 'accepted', callId: 'success' })
+  assert.deepEqual(relayMessages(agent.session).map(m => m.content[0].text), ['[Action summary]\naccepted'])
+  await admitRoute(h, agent, { ...route, turn: 2, step: 1 })
+  await completeConcludedToolStep(h, agent, { turn: 2, step: 1, summary: 'ready', callId: 'next' })
+  assert.equal(relayMessages(agent.session).length, 2)
+})
+
+test('max-tokens drops unexecuted actions without a false relay, notice or continuation', async () => {
+  const route = { provider: 'cotton-codex', model: 'gpt-5.6-luna' }
+  const h = makeHarness({ models: [route] })
+  const agent = makeAgent(h)
+  await admitRoute(h, agent, { ...route, turn: 1, step: 1 })
+  const chunks = [textDelta('incomplete answer'), ...toolFrames('dropped', 1), finish('max-tokens')]
+  const output = await collectStream(h.listeners.get('llm/stream')(mainStreamOptions(agent), () => streamOf(chunks)))
+  assert.deepEqual(output, chunks)
+  appendAssistant(agent, 1, 1, [{ type: 'reasoning', text: 'interrupted' }])
+  await flushMicrotasks()
+  assert.deepEqual(agent.takeInbox(), [])
+  assert.deepEqual(relayMessages(agent.session), [])
+})
+
+test('block-end wins over deltas, replay metadata stays aligned and all root calls must settle', async () => {
+  const route = { provider: 'cotton-codex', model: 'gpt-5.6-luna' }
+  const h = makeHarness({ models: [route] })
+  const agent = makeAgent(h)
+  await admitRoute(h, agent, { ...route, turn: 1, step: 1 })
+  const replayState = { response: 'opaque', blocks: ['r', 'hidden', 'a', 'b'] }
+  const chunks = [{ type: 'reasoning-delta', index: 2, text: 'plan' }, textDelta('<summary>stale', 8),
+    textEnd('<summary>final</summary>', 8), ...toolFrames('a', 4), ...toolFrames('b', 1),
+    { ...finish('tool-calls'), replayState, requestId: 'id' }]
+  const output = await collectStream(h.listeners.get('llm/stream')(mainStreamOptions(agent), () => streamOf(chunks)))
+  assert.deepEqual(output.at(-1), { ...finish('tool-calls'), replayState: { response: 'opaque', blocks: ['r', 'a', 'b'] }, requestId: 'id' })
+  assert.equal(replayState.blocks.length, 4)
+  appendAssistant(agent, 1, 1, ['a', 'b'].map(id => toolFrames(id).at(-1).block))
+  for (const id of ['nested', 'a', 'a']) appendToolResult(agent, 1, 1, id)
+  await flushMicrotasks()
+  assert.deepEqual(h.injected, [])
+  appendToolResult(agent, 1, 1, 'b')
+  await flushMicrotasks()
+  assert.deepEqual(h.injected.map(m => m.content[0].text), ['[Action summary]\nfinal'])
+})
 
 test('a cold selected route warms transparently after its first real tool step', async () => {
   const route = { provider: 'cotton-codex', model: 'gpt-5.6-luna' }
@@ -677,9 +717,8 @@ test('a step that already carries the protocol context is not injected a second 
     content: [{ type: 'text', text: 'protocol context admitted by another writer' }],
     source: { kind: 'reasoning-summary' },
   })
-  await assembleWithRoute(harness, agent, route.provider, route.model)
   const inner = { kind: 'enter', messages: [seeded] }
-  const decision = await harness.listeners.get('agent/pre-step')({ agent, turn: 1, step: 2 }, async () => inner)
+  const decision = await harness.listeners.get('agent/pre-step')({ agent, turn: 1, step: 2, modelSelection: route }, async () => inner)
 
   assert.equal(decision, inner, 'the admitted decision must pass through unchanged')
   assert.equal(decision.messages.length, 1, 'no second protocol context may be appended')
@@ -694,54 +733,20 @@ test('a step that already carries the protocol context is not injected a second 
   assert.equal(agent.session.deriveMessages().filter(isProtocolMessage).length, 1)
 })
 
-test('route changes preserve assembly variables and sections without a snapshot context', async () => {
-  const selectedRoute = { provider: 'cotton-codex', model: 'gpt-5.6-terra' }
-  const otherRoute = { provider: 'bailian', model: 'deepseek-v4-flash' }
-  const harness = makeHarness({ models: [selectedRoute] })
+test('the step selection overrides stale Agent options without intercepting prompt assembly', async () => {
+  const route = { provider: 'cotton-codex', model: 'gpt-5.6-luna' }
+  const harness = makeHarness({ models: [route] })
   const agent = makeAgent(harness)
-
-  const selected = await assembleWithRoute(harness, agent, selectedRoute.provider, selectedRoute.model)
-  assert.deepEqual(selected.variables, selectedRoute)
-  assert.deepEqual(selected.contexts, [])
-  assert.deepEqual(selected.sections, [
-    { name: 'other-plugin:section', text: 'keep this section' },
-  ])
-
-  const disabled = await assembleWithRoute(harness, agent, otherRoute.provider, otherRoute.model)
-  assert.deepEqual(disabled.variables, otherRoute)
-  assert.deepEqual(disabled.contexts, [])
-  assert.deepEqual(disabled.sections, selected.sections)
-
-  const selectedAgain = await assembleWithRoute(harness, agent, selectedRoute.provider, selectedRoute.model)
-  assert.deepEqual(selectedAgain.variables, selectedRoute)
-  assert.deepEqual(selectedAgain.contexts, [])
-  assert.deepEqual(selectedAgain.sections, selected.sections)
-})
-test('final assembled variables choose new-summary behavior without hiding existing history', async () => {
-  const harness = makeHarness({
-    models: [{ provider: 'cotton-codex', model: 'gpt-5.6-luna' }],
-  })
-  const agent = makeAgent(harness)
-  const stale = appendUserMessage(agent, 'A action summary stays available to every route', {
-    kind: 'reasoning-summary', form: 'relay',
-    provider: 'cotton-codex', model: 'gpt-5.6-luna',
-  })
-  const external = appendUserMessage(agent, 'context from another plugin', {
-    kind: 'dsh-openwolf', form: 'notice', summary: 'external plugin context',
-  })
-  const preStep = harness.listeners.get('agent/pre-step')
-
-  const disabledAssembly = await assembleWithRoute(harness, agent, 'bailian', 'deepseek-v4-flash')
-  assert.deepEqual(disabledAssembly.contexts, [])
-  const disabledDecision = await preStep({ agent, turn: 20, step: 1 }, async () => ({
-    kind: 'enter', messages: [stale.data, external.data],
-  }))
-  assert.deepEqual(disabledDecision.messages.map((message) => message.id), [stale.data.id, external.data.id])
-  assert.equal(agent.session.deriveMessages().some((message) => message.id === stale.data.id), true)
-  assert.equal(agent.session.events.some((event) => event.surfaceOp?.op === 'replace'), false)
-
-  const enabledAssembly = await assembleWithRoute(harness, agent, 'cotton-codex', 'gpt-5.6-luna')
-  assert.deepEqual(enabledAssembly.contexts, [])
+  assert.equal(harness.listeners.has('system-prompt/assemble'), false)
+  agent.options.model = 'stale'
+  const incoming = appendUserMessage(agent, 'other context', { kind: 'user' }).data
+  const decision = await harness.listeners.get('agent/pre-step')(
+    { agent, turn: 1, step: 1, modelSelection: route },
+    async () => ({ kind: 'enter', startsRequestSeries: true, messages: [incoming] }),
+  )
+  assert.equal(decision.startsRequestSeries, true)
+  assert.equal(decision.messages[0], incoming)
+  assertProtocolPrompt(promptText(decision.messages))
 })
 
 test('disabled routes pass through without prompt or stream changes', async () => {
@@ -754,7 +759,6 @@ test('disabled routes pass through without prompt or stream changes', async () =
   const result = []
   for await (const chunk of stream(mainStreamOptions(agent), () => streamOf(chunks))) result.push(chunk)
   assert.deepEqual(result, chunks)
-  assert.equal('', '')
   assert.equal(harness.injected.length, 0)
   assert.equal(harness.appended.length, 0)
 })
@@ -788,7 +792,6 @@ test('an unselected route keeps every existing summary but does not process new 
   assert.equal(snapshot.some((message) => message.id === taggedRelay.data.id), true)
   assert.equal(snapshot.some((message) => message.id === continuation.data.id), true)
   assert.equal(snapshot.some((message) => message.id === external.data.id), true)
-  assert.equal('', '')
   assert.equal(agent.session.events.some((event) => event.surfaceOp?.op === 'replace'), false)
 })
 
@@ -1121,6 +1124,7 @@ test('a step admitted while enabled keeps its continuation after a later route s
   ]
   const result = []
   for await (const chunk of stream(mainStreamOptions(agent), () => streamOf(reasoning))) result.push(chunk)
+  appendAssistant(agent, 21, 1, [{ type: 'reasoning', text: reasoning[0].text }])
   await flushMicrotasks()
   assert.deepEqual(result, reasoning)
   assert.equal(harness.steered.length, 1)
@@ -1221,6 +1225,9 @@ test('a reasoning-only first step steers a bounded internal continuation', async
   const first = []
   for await (const chunk of stream(mainStreamOptions(agent), () => streamOf(reasoning))) first.push(chunk)
 
+  assert.deepEqual(harness.steered, [], 'an uncommitted stream cannot steer')
+  appendAssistant(agent, 1, 1, [{ type: 'reasoning', text: reasoning[0].text }])
+  await flushMicrotasks()
   assert.deepEqual(first, reasoning)
   assert.equal(harness.injected.length, 0)
   assert.equal(harness.steered.length, 1)
@@ -1249,6 +1256,8 @@ test('a reasoning-only first step steers a bounded internal continuation', async
   for (let step = 2; step <= 5; step++) {
     const result = []
     for await (const chunk of stream(mainStreamOptions(agent), () => streamOf(reasoning))) result.push(chunk)
+    appendAssistant(agent, 1, step, [{ type: 'reasoning', text: reasoning[0].text }])
+    await flushMicrotasks()
     if (step < 4) assert.equal(harness.steered.length, step)
     else assert.equal(harness.steered.length, 3)
     if (step < 5) {
@@ -1293,6 +1302,8 @@ test('a steered continuation remains durable and visible after the next step', a
     finish(),
   ]))) {}
 
+  appendAssistant(agent, 1, 1, [{ type: 'reasoning', text: 'still working' }])
+  await flushMicrotasks()
   const continuation = harness.steered.at(-1)
   assert.ok(continuation)
   const decision = await preStep({ agent, turn: 1, step: 2, messages: agent.takeInbox() }, async () => ({
@@ -1324,6 +1335,8 @@ test('a disabled next step keeps an existing continuation but creates no new plu
     { type: 'reasoning-delta', index: 0, text: 'I must inspect before answering.' },
     finish(),
   ]))) {}
+  appendAssistant(agent, 1, 1, [{ type: 'reasoning', text: 'still working' }])
+  await flushMicrotasks()
   const continuation = harness.steered.at(-1)
   assert.ok(continuation)
 
@@ -1333,7 +1346,6 @@ test('a disabled next step keeps an existing continuation but creates no new plu
     messages: [continuation],
   }))
   assert.deepEqual(decision.messages, [continuation])
-  assert.equal('', '')
 
   const chunks = [textStart(), textDelta('ordinary disabled-route output'), textEnd('ordinary disabled-route output'), finish()]
   const output = []
@@ -1343,7 +1355,7 @@ test('a disabled next step keeps an existing continuation but creates no new plu
   assert.equal(harness.injected.length, 0)
 })
 
-test('a durable reasoning-only assistant message steers the defensive continuation fallback', async () => {
+test('a committed reasoning-only message steers once outside the append boundary', async () => {
   const harness = makeHarness({
     models: [{ provider: 'cotton-codex', model: 'gpt-5.6-luna' }],
   })
@@ -1351,9 +1363,7 @@ test('a durable reasoning-only assistant message steers the defensive continuati
   const preStep = harness.listeners.get('agent/pre-step')
   await preStep({ agent, turn: 1, step: 1 }, async () => ({ kind: 'enter', messages: [] }))
 
-  // The real agent loop appends this event after a prepared call as well.
-  // The installed PreparedLlmCall path uses llm/stream; this test exercises the
-  // defensive durable-event fallback and its publication-boundary timing.
+  // The accepted message alone is authoritative, even without a stream wrapper.
   appendAssistant(agent, 1, 1, [{ type: 'reasoning', text: 'I am still planning the first action.' }])
   assert.equal(harness.steered.length, 0)
   await flushMicrotasks()
@@ -1371,7 +1381,7 @@ test('a pending durable continuation survives the step-close boundary race', asy
   const preStep = harness.listeners.get('agent/pre-step')
   const turnStopping = harness.listeners.get('agent/turn-stopping')
   await preStep({ agent, turn: 1, step: 1 }, async () => ({ kind: 'enter', messages: [] }))
-  appendAssistant(agent, 1, 1, [{ type: 'reasoning', text: 'The close boundary raced the fallback.' }])
+  appendAssistant(agent, 1, 1, [{ type: 'reasoning', text: 'The close boundary raced the microtask.' }])
 
   // If the session event's microtask has not run yet, the turn-stopping hook
   // must still steer the next step outside the Session.append boundary.
@@ -1479,6 +1489,22 @@ test('a visible durable assistant answer is not mistaken for a reasoning-only re
   assert.equal(agent.session.deriveMessages().some((message) => message.role === 'assistant' && message.content.some((block) => block.type === 'text' && block.text === 'Here is the user-facing answer.')), true)
 })
 
+test('the summary filter lets upstream middleware complete after its terminal chunk', async () => {
+  const route = { provider: 'cotton-codex', model: 'gpt-5.6-luna' }
+  const harness = makeHarness({ models: [route] })
+  const agent = makeAgent(harness)
+  await admitRoute(harness, agent, { ...route, turn: 1, step: 1 })
+  const stream = harness.listeners.get('llm/stream')
+  let completed = false
+  async function* upstream() {
+    yield textDelta('done')
+    yield finish()
+    completed = true
+  }
+  assert.deepEqual(await collectStream(stream(mainStreamOptions(agent), upstream)), [textDelta('done'), finish()])
+  assert.equal(completed, true)
+})
+
 test('ordinary assistant text remains visible after summary normalization', async () => {
   const harness = makeHarness({
     models: [{ provider: 'cotton-codex', model: 'gpt-5.6-luna' }],
@@ -1515,7 +1541,7 @@ test('reasoning block frames stay ordered for downstream merging', async () => {
     { type: 'block-start', index: 1, blockType: 'reasoning' },
     { type: 'reasoning-delta', index: 1, text: 'then verify output' },
     { type: 'block-end', index: 1, block: { type: 'reasoning', text: 'then verify output' } },
-    { type: 'usage', inputTokens: 4, outputTokens: 6 },
+    { type: 'usage', usage: { inputTokens: 4, outputTokens: 6 } },
     finish(),
   ]
   const result = []
@@ -1540,7 +1566,7 @@ test('completed reasoning blocks are released before later chunks finish', async
     yield { type: 'reasoning-delta', index: 0, text: 'release this block' }
     yield { type: 'block-end', index: 0, block: { type: 'reasoning', text: 'release this block' } }
     await gate.promise
-    yield { type: 'usage', inputTokens: 2, outputTokens: 3 }
+    yield { type: 'usage', usage: { inputTokens: 2, outputTokens: 3 } }
     yield finish()
   }
 
@@ -1550,7 +1576,7 @@ test('completed reasoning blocks are released before later chunks finish', async
   assert.deepEqual((await iterator.next()).value, { type: 'block-end', index: 0, block: { type: 'reasoning', text: 'release this block' } })
 
   gate.resolve()
-  assert.deepEqual((await iterator.next()).value, { type: 'usage', inputTokens: 2, outputTokens: 3 })
+  assert.deepEqual((await iterator.next()).value, { type: 'usage', usage: { inputTokens: 2, outputTokens: 3 } })
   assert.deepEqual((await iterator.next()).value, finish())
   assert.equal((await iterator.next()).done, true)
 })
@@ -1648,7 +1674,7 @@ test('reasoning and tool frames preserve their interleaved order', async () => {
     { type: 'block-start', index: 2, blockType: 'tool-call' },
     { type: 'tool-call-delta', index: 2, id: callId, name: 'read_file', argumentsDelta: '{}' },
     { type: 'block-end', index: 2, block: { type: 'tool-call', id: callId, name: 'read_file', arguments: '{}' } },
-    { type: 'usage', inputTokens: 5, outputTokens: 7 },
+    { type: 'usage', usage: { inputTokens: 5, outputTokens: 7 } },
     finish(),
   ]
   const result = []
@@ -1683,7 +1709,7 @@ test('error and aborted finish preserve buffered non-text order while hiding tex
       { type: 'block-start', index: 2, blockType: 'tool-call' },
       { type: 'tool-call-delta', index: 2, id: callId, name: 'read_file', argumentsDelta: '{}' },
       { type: 'block-end', index: 2, block: { type: 'tool-call', id: callId, name: 'read_file', arguments: '{}' } },
-      { type: 'usage', inputTokens: 5, outputTokens: 7 },
+      { type: 'usage', usage: { inputTokens: 5, outputTokens: 7 } },
       finish(kind),
     ]
     const result = []
@@ -2160,10 +2186,7 @@ async function attemptTool(handlers, agent, name, args, result = { isError: fals
   return decision.additionalContexts ?? []
 }
 
-/**
- * Hand the guard the batch the loop would: `messages: claimed`, i.e. exactly what
- * `agent/pre-step` receives (dsh-agent-loop/lib/index.js:911-912).
- */
+// Hand the guard the same claimed messages the loop passes to agent/pre-step.
 async function claimIntoPreStep(handlers, agent) {
   const messages = agent.takeInbox()
   await handlers.get('agent/pre-step')(
@@ -2273,6 +2296,8 @@ test('two complete summaries without a tool call release the step and inject the
   }
   for await (const chunk of stream(mainStreamOptions(agent), source)) output.push(chunk)
   assert.deepEqual(output, chunks)
+  appendAssistant(agent, 1, 1, [{ type: 'text', text: textFrom(chunks) }])
+  await flushMicrotasks()
   // The plugin's own notice is queued for the next step — never one of the
   // model's unexecuted summaries.
   assert.equal(harness.injected.length, 1)
@@ -2384,6 +2409,7 @@ test('a failed recovery tool step keeps spin suppression active', async () => {
     data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'spin released' }] } },
   })
   harness.emitSessionEvent(agent.session, { type: 'step/end', time: Date.now(), data: { turn: 1, step: 1 } })
+  await flushMicrotasks()
   agent.takeInbox()
 
   const failedRecovery = await admitRoute(harness, agent, { ...route, turn: 1, step: 2 })

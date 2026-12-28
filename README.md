@@ -24,7 +24,9 @@ dsh plugin --profile web add "github:zhourenke/dsh-reasoning-summary"
 
 不同服务商的同名模型需分别勾选，可按名称下方的 `provider/model` 核对。勾选只影响新摘要的生成。切换模型或服务商后，未勾选的模型也能看到会话中已有的摘要。
 
-若模型目录加载失败，点击 **重试**。已保存的选择不会丢失。要移除已不在目录中的模型，在 **已保存但当前不可用** 中取消勾选并保存。
+若部分模型未能加载，点击 **重试**。已保存的选择不会丢失。要移除已不在目录中的模型，在 **已保存但当前不可用** 中取消勾选并保存。
+
+若其他窗口已更改设置，点击 **载入最新设置**，重新勾选后再保存。这样不会覆盖其他窗口刚保存的选择。
 
 ## 查看行动摘要
 
@@ -73,6 +75,6 @@ dsh plugin --profile web remove "@zhourenke/dsh-reasoning-summary"
 
 ## DSH 兼容性
 
-在 v0.3.0-rc.2（2026-12）下测试通过。
+在 v0.4.0-rc.1（2026-12）下测试通过。
 
 [MIT 许可证](https://github.com/zhourenke/dsh-reasoning-summary/blob/main/LICENSE)
