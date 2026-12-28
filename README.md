@@ -79,6 +79,6 @@ dsh plugin --profile web remove "@zhourenke/dsh-reasoning-summary"
 
 ## 许可证
 
-本版本采用 [MIT + No Capture License (MITNC-1.1)](https://github.com/zhourenke/dsh-reasoning-summary/blob/main/LICENSE)。这是源码可用许可证，允许非排除方在遵守条款的前提下商用。
+[MIT + No Capture License (MITNC-1.1)](https://github.com/zhourenke/dsh-reasoning-summary/blob/main/LICENSE)。
 
-最后一个以 [MIT](https://github.com/zhourenke/dsh-reasoning-summary/blob/808220833b1839cefddad9c6ea7ab158a61f4eb5/LICENSE) 许可证发布的版本是提交 [`808220833b18`](https://github.com/zhourenke/dsh-reasoning-summary/commit/808220833b1839cefddad9c6ea7ab158a61f4eb5)。此前已授予的 MIT 许可不受影响。
+最后一个以 [MIT](https://github.com/zhourenke/dsh-reasoning-summary/blob/808220833b1839cefddad9c6ea7ab158a61f4eb5/LICENSE) 许可证发布的插件版本是 0.3.0-rc.2.1（提交号 [`808220833b18`](https://github.com/zhourenke/dsh-reasoning-summary/commit/808220833b1839cefddad9c6ea7ab158a61f4eb5)）。

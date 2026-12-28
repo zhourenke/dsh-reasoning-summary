@@ -79,6 +79,6 @@ Tested with v0.4.0-rc.1 (December 2026).
 
 ## License
 
-This version uses the [MIT + No Capture License (MITNC-1.1)](https://github.com/zhourenke/dsh-reasoning-summary/blob/main/LICENSE). This source-available license permits commercial use by non-excluded parties under its terms.
+[MIT + No Capture License (MITNC-1.1)](https://github.com/zhourenke/dsh-reasoning-summary/blob/main/LICENSE).
 
-Commit [`808220833b18`](https://github.com/zhourenke/dsh-reasoning-summary/commit/808220833b1839cefddad9c6ea7ab158a61f4eb5) was the last version published under the [MIT](https://github.com/zhourenke/dsh-reasoning-summary/blob/808220833b1839cefddad9c6ea7ab158a61f4eb5/LICENSE) license. Existing MIT grants remain unchanged.
+The last plugin version released under the [MIT](https://github.com/zhourenke/dsh-reasoning-summary/blob/808220833b1839cefddad9c6ea7ab158a61f4eb5/LICENSE) license was 0.3.0-rc.2.1 (commit [`808220833b18`](https://github.com/zhourenke/dsh-reasoning-summary/commit/808220833b1839cefddad9c6ea7ab158a61f4eb5)).
