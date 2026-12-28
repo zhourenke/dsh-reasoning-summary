@@ -50,7 +50,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.client.json",
     "build": "tsc && tsc -p tsconfig.client.json",
-    "test": "pnpm run build && node --test"
+    "test": "pnpm run build && node --test",
+    "check:host": "pnpm run build && node tools/check-host.mjs"
   },
   "license": "MIT",
   "dependencies": {

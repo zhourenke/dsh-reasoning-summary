@@ -1,7 +1,8 @@
 // Optional integration check. Run with Node from a DSH Web session after building.
 // The installed packages are read-only inputs. Only the disposable profile runs.
 import assert from 'node:assert/strict'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -12,18 +13,21 @@ import { pathToFileURL } from 'node:url'
 
 const cli = process.env.DSH_INSTALL_DIR
 const profile = process.env.DSH_PROFILE_DIR
-assert(cli && profile, 'Set DSH_INSTALL_DIR and DSH_PROFILE_DIR to the CLI and the profile containing dsh-pause')
+const withPause = process.argv.includes('--pause')
+assert(cli, 'Set DSH_INSTALL_DIR to the installed CLI package directory')
+if (withPause) assert(profile, 'Set DSH_PROFILE_DIR to the profile containing dsh-pause')
 const root = dirname(import.meta.dirname)
 const load = createRequire(join(cli, 'package.json'))
-const installed = join(profile, 'node_modules', 'dsh-pause')
+const installed = withPause ? join(profile, 'node_modules', 'dsh-pause') : undefined
 const manifest = dir => JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
 const summary = manifest(root)
-const pause = manifest(installed)
+const pause = installed && manifest(installed)
 assert.equal(manifest(cli).name, '@deepseek-ai/dsh')
 assert.equal(summary.name, '@zhourenke/dsh-reasoning-summary')
-assert.equal(pause.name, 'dsh-pause')
-const home = mkdtempSync(join(root, '.tmp-pause-'))
-const name = 'pause-check'
+if (pause) assert.equal(pause.name, 'dsh-pause')
+const temp = mkdtempDisposableSync(join(tmpdir(), 'dsh-summary-'))
+const home = temp.path
+const name = 'summary-check'
 const dir = join(home, 'profiles', name)
 process.env.DSH_HOME = home
 process.env.DSH_PROFILE = name
@@ -104,6 +108,17 @@ async function assertPaused(call, agent, requests, n) {
   assert.equal(agent.session.snapshotEvents().filter(e => e.type === 'tool/result').length, n)
 }
 
+async function waitForIdle(agent, requests) {
+  const timeout = new AbortController()
+  try {
+    await Promise.race([agent.whenIdle(), delay(5000, null, { signal: timeout.signal }).then(() => {
+      assert.fail(`unexpected wait after ${requests.length} requests`)
+    })])
+  } finally {
+    timeout.abort()
+  }
+}
+
 async function checkCase(ctx, rpc, createUserMessage, requests, { model, mode, stops }) {
   const initiallyEnabled = mode === 'on' || mode === 'interject'
   requests.length = 0
@@ -126,8 +141,10 @@ async function checkCase(ctx, rpc, createUserMessage, requests, { model, mode, s
     },
   })
   try {
-    await call('setEnabled', { enabled: initiallyEnabled })
-    assert.deepEqual(await call('status'), { enabled: initiallyEnabled, paused: false })
+    if (rpc) {
+      await call('setEnabled', { enabled: initiallyEnabled })
+      assert.deepEqual(await call('status'), { enabled: initiallyEnabled, paused: false })
+    }
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'start' }], source: { kind: 'user' } }))
     for (const n of stops) {
       await assertPaused(call, agent, requests, n)
@@ -138,14 +155,7 @@ async function checkCase(ctx, rpc, createUserMessage, requests, { model, mode, s
         assert.deepEqual(await call('release', { text: extra }), { released: true, delivered: Boolean(extra) })
       }
     }
-    const timeout = new AbortController()
-    try {
-      await Promise.race([agent.whenIdle(), delay(5000, null, { signal: timeout.signal }).then(() => {
-        assert.fail(`unexpected wait in ${model}/${mode} after ${requests.length} requests`)
-      })])
-    } finally {
-      timeout.abort()
-    }
+    await waitForIdle(agent, requests)
     assert.equal(requests.length, steps.length)
     const results = agent.session.snapshotEvents().filter(e => e.type === 'tool/result')
     assert.equal(results.length, steps.length - 1)
@@ -160,48 +170,105 @@ async function checkCase(ctx, rpc, createUserMessage, requests, { model, mode, s
     assert.deepEqual(headers, model === 'selected' ? ['[Action summary]', '[Action summary: missing]', '[Action summary: partial]'] : [])
     assert.equal(records.filter(m => !m.source.form).length, Number(model === 'selected'))
     assert.equal(pluginMessages(requests[2]).some(m => text(m).includes('check second file')), model === 'selected')
-    assert.deepEqual(await call('status'), { enabled: initiallyEnabled, paused: false })
-    console.log(`${model} ${mode}: ${requests.length} requests, pauses after [${stops}], ${headers.length} relays`)
+    if (rpc) assert.deepEqual(await call('status'), { enabled: initiallyEnabled, paused: false })
+    const paused = rpc ? `, pauses after [${stops}]` : ''
+    console.log(`${model} ${mode}: ${requests.length} requests, ${results.length} tool results${paused}, ${headers.length} relays`)
   } finally {
     disposeTool()
     await handle.dispose()
   }
 }
 
+async function checkRetry(ctx, createUserMessage, requests) {
+  requests.length = 0
+  const handle = await ctx.agents.create({ meta: { cwd: home }, agentOptions: { provider: 'pause-test', model: 'retry' } })
+  const { agent } = handle
+  const dispose = ctx.tools.register({ ...tool, async execute(args) { return args } })
+  const reasons = []
+  let resent = 0
+  const off = agent.ctx.on('agent/request-finish', async ({ reason, step }, next) => {
+    reasons.push(reason.kind)
+    if (step === 2 && reasons.length <= 4) {
+      return { kind: 'retry', beforeResend: async () => { resent++ } }
+    }
+    return next()
+  }, { prepend: true })
+  try {
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'retry' }], source: { kind: 'user' } }))
+    await waitForIdle(agent, requests)
+    assert.deepEqual(reasons, ['tool-calls', 'stop', 'stop', 'error', 'tool-calls', 'stop', 'stop'])
+    assert.equal(resent, 3)
+    assert.equal(agent.session.snapshotEvents().filter(e => e.type === 'assistant/attempt').length, 3)
+    assert.equal(requests[5].filter(m => m.role === 'tool').length, 2)
+    assert.deepEqual(pluginMessages(requests[5]).map(m => m.source.form), [undefined, 'relay'])
+    assert.equal(text(pluginMessages(requests[5]).at(-1)), '[Action summary]\naccepted')
+    assert.deepEqual(pluginMessages(requests[6]).map(m => m.source.form), [undefined, 'relay', 'notice'])
+    assert.match(text(pluginMessages(requests[6]).at(-1)), /^\[Continue after reasoning-only response\]/)
+    console.log('PASS: discarded successes, adapter failure, beforeResend, accepted tool relay and reasoning-only continuation')
+  } finally {
+    off()
+    dispose()
+    await handle.dispose()
+  }
+}
+
+function* retryResponse(i) {
+  if (i === 0) return yield* response(i, '', true)
+  if (i === 1 || i === 5) {
+    yield { type: 'reasoning-delta', index: 0, text: 'plan' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+    return
+  }
+  if (i === 2) return yield* response(i, '<summary>a</summary><summary>b</summary>', false)
+  if (i === 3) throw new Error('scripted failure')
+  if (i === 4) return yield* response(i, '<summary>accepted</summary>', true)
+  yield* response(i, 'done', false)
+}
+
 async function main() {
   stage(root, summary, ['locale/en.json', 'locale/zh.json', 'icon.svg'])
-  stage(installed, pause, [])
-  const bundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', summary.name, pause.name]
+  const { loadLayeredEnv, evaluatePluginCompatibility, readPluginMeta } = load('@deepseek-ai/dsh-app-boot')
+  assert.equal(evaluatePluginCompatibility(summary), undefined)
+  const bundles = ['@deepseek-ai/dsh-base', summary.name]
+  if (pause) {
+    assert.equal(evaluatePluginCompatibility(pause), undefined, `Installed dsh-pause ${pause.version} is incompatible with DSH ${manifest(cli).version}`)
+    stage(installed, pause, [])
+    bundles.splice(1, 0, '@deepseek-ai/dsh-web-app')
+    bundles.push(pause.name)
+  }
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, private: true, dsh: { profile: { bundles } } }))
   writeFileSync(join(dir, 'cordis.yml'), '[]')
-  writeFileSync(join(dir, 'cordis.patch.yml'), '- id: reasoning-summary\n  config: { models: [{provider: pause-test, model: selected}] }\n')
+  const meta = readPluginMeta(summary.name, pathToFileURL(join(dir, 'package.json')).href)
+  assert.ok(meta?.icon && meta.title && meta.description && !meta.error, meta?.error)
+  writeFileSync(join(dir, 'cordis.patch.yml'), '- id: reasoning-summary\n  config: { models: [{provider: pause-test, model: selected}, {provider: pause-test, model: retry}] }\n')
   const { runProfile } = await import(pathToFileURL(join(cli, 'lib', 'profile-boot.js')))
-  const { loadLayeredEnv } = load('@deepseek-ai/dsh-app-boot')
   const { LlmAdapter, createUserMessage } = load('@deepseek-ai/dsh-llm')
-  const rpc = observePauseChannel(load('@deepseek-ai/dsh-host-webserver').WebServer)
-  const session = await runProfile({ environment: loadLayeredEnv('dsh'), profile: name, patchFiles: [],
-    args: ['--host', '127.0.0.1', '--port', '0', '--no-open'] })
+  const rpc = pause && observePauseChannel(load('@deepseek-ai/dsh-host-webserver').WebServer)
+  const session = await runProfile({ environment: loadLayeredEnv('dsh', home), profile: name, patchFiles: [],
+    args: pause ? ['--host', '127.0.0.1', '--port', '0', '--no-open'] : [] })
   const { ctx } = session
   try {
-    console.log(`DSH ${manifest(cli).version}, ${pause.name} ${pause.version}, ${summary.name} ${summary.version}`)
+    console.log(`DSH ${manifest(cli).version}, ${summary.name} ${summary.version}`)
     const requests = []
     const adapter = new class extends LlmAdapter {
       async resolveModel(provider, model) { return { provider, id: model, name: model } }
       async *stream(options) {
         if (options.purpose !== undefined) return yield* response(0, 'title', false)
         const i = requests.push(options.messages) - 1
+        if (options.model === 'retry') return yield* retryResponse(i)
         yield* response(i, steps[i] ?? 'unexpected', i < steps.length - 1)
       }
     }()
     ctx.llm.registerAdapter(['pause-test'], adapter)
-    const cases = [
+    const cases = pause ? [
       { model: 'unselected', mode: 'on', stops: [1, 2, 3, 4, 5] },
       { model: 'selected', mode: 'on', stops: [1, 2, 3, 4, 5] },
       { model: 'selected', mode: 'off', stops: [] },
       { model: 'selected', mode: 'toggle', stops: [2, 3] },
       { model: 'selected', mode: 'interject', stops: [1, 3, 4, 5] },
-    ]
+    ] : ['selected', 'unselected'].map(model => ({ model, mode: 'standalone', stops: [] }))
     for (const scenario of cases) await checkCase(ctx, rpc, createUserMessage, requests, scenario)
+    if (!pause) await checkRetry(ctx, createUserMessage, requests)
   } finally {
     await session.shutdown.shutdown(0)
   }
@@ -211,5 +278,5 @@ try {
   await main()
 } finally {
   mock.restoreAll()
-  rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+  temp.remove()
 }
